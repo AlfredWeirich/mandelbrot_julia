@@ -1,0 +1,472 @@
+// use crate::constants::{X_MAX_WORLD, X_MIN_WORLD, Y_MAX_WORLD, Y_MIN_WORLD};
+// use rug::Float;
+// use serde::{Deserialize, Serialize};
+
+// pub enum MoveDirection {
+//     Up,
+//     Down,
+//     Left,
+//     Right,
+// }
+
+// pub fn move_world(direction: MoveDirection, angle: f64, delta: Float, world: &mut WrldRect) {
+//     let angle_rad = angle.to_radians();
+
+//     let (dx, dy) = match direction {
+//         MoveDirection::Up => (
+//             delta.clone() * angle_rad.sin(),
+//             delta.clone() * angle_rad.cos(),
+//         ),
+//         MoveDirection::Down => (
+//             -delta.clone() * angle_rad.sin(),
+//             -delta.clone() * angle_rad.cos(),
+//         ),
+//         MoveDirection::Left => (
+//             -delta.clone() * angle_rad.cos(),
+//             delta.clone() * angle_rad.sin(),
+//         ),
+//         MoveDirection::Right => (
+//             delta.clone() * angle_rad.cos(),
+//             -delta.clone() * angle_rad.sin(),
+//         ),
+//     };
+
+//     world.pnt1.x += dx.clone();
+//     world.pnt2.x += dx;
+//     world.pnt1.y += dy.clone();
+//     world.pnt2.y += dy;
+// }
+
+// #[allow(clippy::too_many_arguments)]
+// pub fn world_from_window(
+//     wnd_x: i32,
+//     wnd_y: i32,
+//     wrld_max_x: Float,
+//     wrld_min_x: Float,
+//     wrld_max_y: Float,
+//     wrld_min_y: Float,
+//     center_x: Float,
+//     center_y: Float,
+//     wnd_width: usize,
+//     wnd_height: usize,
+//     sin_angle: f64,
+//     cos_angle: f64,
+// ) -> (Float, Float) {
+//     let prec = wrld_max_x.prec();
+
+//     let wrld_x = wrld_min_x.clone()
+//         + (Float::with_val(prec, wnd_x) * (wrld_max_x.clone() - wrld_min_x.clone())
+//             / Float::with_val(prec, wnd_width));
+//     let wrld_y = wrld_min_y.clone()
+//         + (Float::with_val(prec, wnd_y) * (wrld_max_y.clone() - wrld_min_y.clone())
+//             / Float::with_val(prec, wnd_height));
+
+//     let translated_x: Float = wrld_x - center_x.clone();
+//     let translated_y: Float = wrld_y - center_y.clone();
+
+//     let original_x = translated_x.clone() * cos_angle + translated_y.clone() * sin_angle;
+//     let original_y = -translated_x * sin_angle + translated_y * cos_angle;
+
+//     let final_x = original_x + center_x;
+//     let final_y = original_y + center_y;
+
+//     (final_x, final_y)
+// }
+
+// pub fn zoom_world(
+//     mouse_x: i32,
+//     mouse_y: i32,
+//     world: &mut WrldRect,
+//     resized_window: WndRect,
+//     zoom_factor: f32,
+//     rotation_angle: f64,
+// ) {
+//     let sin_angle = rotation_angle.to_radians().sin();
+//     let cos_angle = rotation_angle.to_radians().cos();
+
+//     let prec = world.pnt1.x.prec();
+//     let center_x: Float =
+//         (world.pnt2.x.clone() + world.pnt1.x.clone()) / Float::with_val(prec, 2.0);
+//     let center_y: Float =
+//         (world.pnt2.y.clone() + world.pnt1.y.clone()) / Float::with_val(prec, 2.0);
+//     let (corrected_mouse_x, corrected_mouse_y) = world_from_window(
+//         mouse_x,
+//         mouse_y,
+//         world.pnt2.x.clone(),
+//         world.pnt1.x.clone(),
+//         world.pnt2.y.clone(),
+//         world.pnt1.y.clone(),
+//         center_x,
+//         center_y,
+//         resized_window.pnt2.x,
+//         resized_window.pnt2.y,
+//         sin_angle,
+//         cos_angle,
+//     );
+
+//     let x_range = (world.pnt2.x.clone() - world.pnt1.x.clone()) / zoom_factor;
+//     let y_range = (world.pnt2.y.clone() - world.pnt1.y.clone()) / zoom_factor;
+
+//     world.pnt1.x = corrected_mouse_x.clone() - x_range.clone() / 2.0;
+//     world.pnt2.x = corrected_mouse_x + x_range / 2.0;
+//     world.pnt1.y = corrected_mouse_y.clone() - y_range.clone() / 2.0;
+//     world.pnt2.y = corrected_mouse_y + y_range / 2.0;
+// }
+
+// #[derive(PartialEq, Debug, Clone, Serialize, Deserialize)]
+// pub struct WrldPnt {
+//     pub x: Float,
+//     pub y: Float,
+//     precision: u32,
+// }
+// impl WrldPnt {
+//     pub fn with_val(precision: u32, x: Float, y: Float) -> Self {
+//         Self { precision, x, y }
+//     }
+//     pub fn set(&mut self, x: Float, y: Float) -> &mut Self {
+//         self.x = x;
+//         self.y = y;
+//         self
+//     }
+// }
+
+// #[derive(Debug, Clone, Serialize, Deserialize)]
+// pub struct WrldRect {
+//     pub pnt1: WrldPnt,
+//     pub pnt2: WrldPnt,
+// }
+// impl WrldRect {
+//     pub fn with_val(
+//         precision: u32,
+//         x_start: Float,
+//         x_end: Float,
+//         y_start: Float,
+//         y_end: Float,
+//     ) -> Self {
+//         Self {
+//             pnt1: WrldPnt::with_val(precision, x_start, y_start),
+//             pnt2: WrldPnt::with_val(precision, x_end, y_end),
+//         }
+//     }
+
+//     pub fn reset_world(&mut self) -> &mut Self {
+//         let prec = self.pnt1.x.prec();
+//         self.pnt1.x = Float::with_val(prec, X_MIN_WORLD);
+//         self.pnt2.x = Float::with_val(prec, X_MAX_WORLD);
+//         self.pnt1.y = Float::with_val(prec, Y_MIN_WORLD);
+//         self.pnt2.y = Float::with_val(prec, Y_MAX_WORLD);
+//         self
+//     }
+// }
+
+// #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+// pub struct WndPnt {
+//     pub x: usize,
+//     pub y: usize,
+// }
+// impl WndPnt {
+//     pub fn with_val(x: usize, y: usize) -> Self {
+//         Self { x, y }
+//     }
+//     pub fn set(&mut self, x: usize, y: usize) -> &mut Self {
+//         self.x = x;
+//         self.y = y;
+//         self
+//     }
+// }
+
+// #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+// pub struct WndRect {
+//     pub pnt1: WndPnt,
+//     pub pnt2: WndPnt,
+// }
+// impl WndRect {
+//     pub fn with_val(x_start: usize, x_end: usize, y_start: usize, y_end: usize) -> Self {
+//         Self {
+//             pnt1: WndPnt::with_val(x_start, y_start),
+//             pnt2: WndPnt::with_val(x_end, y_end),
+//         }
+//     }
+
+//     pub fn set(&mut self, pnt1: WndPnt, pnt2: WndPnt) -> &mut Self {
+//         self.pnt1 = pnt1;
+//         self.pnt2 = pnt2;
+//         self
+//     }
+//     pub fn num_pixels(&self) -> usize {
+//         self.pnt2.x * self.pnt2.y
+//     }
+// }
+
+// #[derive(Serialize, Deserialize, Copy, Clone)]
+// pub struct MandelbrotPoint {
+//     pub window_coord: (i32, i32),
+//     pub iterations: f64,
+// }
+
+use crate::constants::{X_MAX_WORLD, X_MIN_WORLD, Y_MAX_WORLD, Y_MIN_WORLD};
+use crate::number::{Assign, CompleteRound, Float};
+use serde::{Deserialize, Serialize};
+
+// --- DIRECTION ENUM ---
+
+pub enum MoveDirection {
+    Up,
+    Down,
+    Left,
+    Right,
+}
+
+// --- SCRATCHPADS FÜR ZERO-ALLOCATION ---
+
+/// Hilfsstruktur, um Zwischenrechnungen in der Geometrie ohne
+/// neue Allokationen durchzuführen.
+pub struct GeometryScratchpad {
+    pub t1: Float,
+    pub t2: Float,
+    pub t3: Float,
+}
+
+impl GeometryScratchpad {
+    pub fn new(prec: u32) -> Self {
+        Self {
+            t1: Float::with_val(prec, 0),
+            t2: Float::with_val(prec, 0),
+            t3: Float::with_val(prec, 0),
+        }
+    }
+}
+
+// --- CORE GEOMETRY LOGIC ---
+
+/// Transformiert Fenster-Pixelkoordinaten in die komplexe Ebene (World).
+/// Nutzt ein Scratchpad und Out-Parameter, um 0 Allokationen pro Aufruf zu garantieren.
+#[allow(clippy::too_many_arguments)]
+pub fn world_from_window(
+    wnd_x: i32,
+    wnd_y: i32,
+    wrld_max_x: &Float,
+    wrld_min_x: &Float,
+    wrld_max_y: &Float,
+    wrld_min_y: &Float,
+    center_x: &Float,
+    center_y: &Float,
+    wnd_width: usize,
+    wnd_height: usize,
+    sin_angle: f64,
+    cos_angle: f64,
+    out_x: &mut Float, // Zielvariable (bereits allokiert)
+    out_y: &mut Float, // Zielvariable (bereits allokiert)
+    s: &mut GeometryScratchpad,
+) {
+    // 1. Lineare Interpolation (Window -> World)
+    // out_x = min_x + (wnd_x * (max_x - min_x) / width)
+    s.t1.assign(wrld_max_x - wrld_min_x);
+    s.t1 *= wnd_x;
+    s.t1 /= wnd_width;
+    out_x.assign(wrld_min_x + &s.t1);
+
+    s.t1.assign(wrld_max_y - wrld_min_y);
+    s.t1 *= wnd_y;
+    s.t1 /= wnd_height;
+    out_y.assign(wrld_min_y + &s.t1);
+
+    // 2. Translation zum Rotationszentrum
+    *out_x -= center_x;
+    *out_y -= center_y;
+
+    // 3. Rotation (Matrix-Multiplikation)
+    // original_x = x*cos + y*sin
+    // original_y = -x*sin + y*cos
+    s.t1.assign(&*out_x * cos_angle);
+    s.t2.assign(&*out_y * sin_angle);
+    s.t3.assign(&s.t1 + &s.t2); // Temporäres original_x
+
+    s.t1.assign(&*out_x * -sin_angle);
+    s.t2.assign(&*out_y * cos_angle);
+    out_y.assign(&s.t1 + &s.t2); // finales original_y
+
+    out_x.assign(&s.t3); // finales original_x
+
+    // 4. Translation zurück vom Zentrum
+    *out_x += center_x;
+    *out_y += center_y;
+}
+
+// --- WORLD MANIPULATION ---
+
+pub fn move_world(direction: MoveDirection, angle: f64, delta: &Float, world: &mut WrldRect) {
+    let prec = delta.prec();
+    let (sin, cos) = angle.to_radians().sin_cos();
+
+    let mut dx = Float::with_val(prec, 0);
+    let mut dy = Float::with_val(prec, 0);
+
+    match direction {
+        MoveDirection::Up => {
+            dx.assign(delta * sin);
+            dy.assign(delta * cos);
+        }
+        MoveDirection::Down => {
+            dx.assign(delta * -sin);
+            dy.assign(delta * -cos);
+        }
+        MoveDirection::Left => {
+            dx.assign(delta * -cos);
+            dy.assign(delta * sin);
+        }
+        MoveDirection::Right => {
+            dx.assign(delta * cos);
+            dy.assign(delta * -sin);
+        }
+    };
+
+    world.pnt1.x += &dx;
+    world.pnt2.x += &dx;
+    world.pnt1.y += &dy;
+    world.pnt2.y += &dy;
+}
+
+pub fn zoom_world(
+    mouse_x: i32,
+    mouse_y: i32,
+    world: &mut WrldRect,
+    resized_window: WndRect,
+    zoom_factor: f32,
+    rotation_angle: f64,
+) {
+    let prec = world.pnt1.x.prec();
+    let (sin_angle, cos_angle) = rotation_angle.to_radians().sin_cos();
+
+    // Temporäre Variablen für die Zoom-Berechnung
+    let mut s = GeometryScratchpad::new(prec);
+    let center_x = Float::with_val(prec, (&world.pnt2.x + &world.pnt1.x).complete(prec) / 2.0);
+    let center_y = Float::with_val(prec, (&world.pnt2.y + &world.pnt1.y).complete(prec) / 2.0);
+
+    let mut mouse_world_x = Float::with_val(prec, 0);
+    let mut mouse_world_y = Float::with_val(prec, 0);
+
+    // Wo im Welt-Koordinatensystem liegt die Maus?
+    world_from_window(
+        mouse_x,
+        mouse_y,
+        &world.pnt2.x,
+        &world.pnt1.x,
+        &world.pnt2.y,
+        &world.pnt1.y,
+        &center_x,
+        &center_y,
+        resized_window.pnt2.x,
+        resized_window.pnt2.y,
+        sin_angle,
+        cos_angle,
+        &mut mouse_world_x,
+        &mut mouse_world_y,
+        &mut s,
+    );
+
+    // Neue Ausdehnung berechnen
+    let x_range = Float::with_val(
+        prec,
+        (&world.pnt2.x - &world.pnt1.x).complete(prec) / zoom_factor,
+    );
+    let y_range = Float::with_val(
+        prec,
+        (&world.pnt2.y - &world.pnt1.y).complete(prec) / zoom_factor,
+    );
+
+    // Welt um den Mauspunkt neu zentrieren
+    let half_x = Float::with_val(prec, &x_range / 2.0);
+    let half_y = Float::with_val(prec, &y_range / 2.0);
+
+    world.pnt1.x.assign(&mouse_world_x - &half_x);
+    world.pnt2.x.assign(&mouse_world_x + &half_x);
+    world.pnt1.y.assign(&mouse_world_y - &half_y);
+    world.pnt2.y.assign(&mouse_world_y + &half_y);
+}
+
+// --- DATA STRUCTURES ---
+
+#[derive(PartialEq, Debug, Clone, Serialize, Deserialize)]
+pub struct WrldPnt {
+    pub x: Float,
+    pub y: Float,
+}
+
+impl WrldPnt {
+    pub fn with_val(x: Float, y: Float) -> Self {
+        Self { x, y }
+    }
+    pub fn set(&mut self, x: Float, y: Float) -> &mut Self {
+        self.x = x;
+        self.y = y;
+        self
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WrldRect {
+    pub pnt1: WrldPnt,
+    pub pnt2: WrldPnt,
+}
+
+impl WrldRect {
+    pub fn with_val(x_start: Float, x_end: Float, y_start: Float, y_end: Float) -> Self {
+        Self {
+            pnt1: WrldPnt::with_val(x_start, y_start),
+            pnt2: WrldPnt::with_val(x_end, y_end),
+        }
+    }
+
+    pub fn reset_world(&mut self) -> &mut Self {
+        let prec = self.pnt1.x.prec();
+        self.pnt1.x.assign(Float::with_val(prec, X_MIN_WORLD));
+        self.pnt2.x.assign(Float::with_val(prec, X_MAX_WORLD));
+        self.pnt1.y.assign(Float::with_val(prec, Y_MIN_WORLD));
+        self.pnt2.y.assign(Float::with_val(prec, Y_MAX_WORLD));
+        self
+    }
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+pub struct WndPnt {
+    pub x: usize,
+    pub y: usize,
+}
+impl WndPnt {
+    pub fn with_val(x: usize, y: usize) -> Self {
+        Self { x, y }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+pub struct WndRect {
+    pub pnt1: WndPnt,
+    pub pnt2: WndPnt,
+}
+
+impl WndRect {
+    pub fn with_val(x_start: usize, x_end: usize, y_start: usize, y_end: usize) -> Self {
+        Self {
+            pnt1: WndPnt {
+                x: x_start,
+                y: y_start,
+            },
+            pnt2: WndPnt { x: x_end, y: y_end },
+        }
+    }
+    pub fn set(&mut self, pnt1: WndPnt, pnt2: WndPnt) -> &mut Self {
+        self.pnt1 = pnt1;
+        self.pnt2 = pnt2;
+        self
+    }
+    pub fn num_pixels(&self) -> usize {
+        self.pnt2.x * self.pnt2.y
+    }
+}
+
+#[derive(Serialize, Deserialize, Copy, Clone)]
+pub struct MandelbrotPoint {
+    pub window_coord: (i32, i32),
+    pub iterations: f64,
+}

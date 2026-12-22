@@ -1,0 +1,387 @@
+// src/number.rs
+
+#[cfg(not(any(feature = "use_f32", feature = "use_f64")))]
+pub use rug::{Assign, Float};
+#[cfg(not(any(feature = "use_f32", feature = "use_f64")))]
+pub use rug::ops::CompleteRound;
+
+#[cfg(any(feature = "use_f32", feature = "use_f64"))]
+pub use self::native::*;
+
+#[cfg(any(feature = "use_f32", feature = "use_f64"))]
+mod native {
+    use std::cmp::Ordering;
+    use std::ops::{Add, AddAssign, Div, DivAssign, Mul, MulAssign, ShlAssign, Sub, SubAssign};
+
+    #[cfg(feature = "use_f32")]
+    pub type InnerFloat = f32;
+
+    #[cfg(not(feature = "use_f32"))]
+    pub type InnerFloat = f64;
+
+    #[derive(Clone, Debug, PartialEq)]
+    pub struct Float(pub InnerFloat);
+
+    impl Float {
+        pub fn new(_prec: u32) -> Self {
+            Float(0.0)
+        }
+
+        pub fn with_val<T>(_prec: u32, val: T) -> Self
+        where
+            Self: Assign<T>,
+        {
+            let mut f = Self(0.0);
+            f.assign(val);
+            f
+        }
+
+        pub fn prec(&self) -> u32 {
+            53 // Mock value
+        }
+
+        pub fn to_f64(&self) -> f64 {
+            self.0 as f64
+        }
+
+        pub fn parse<S: AsRef<str>>(s: S) -> std::result::Result<Self, ()> {
+            s.as_ref().trim().parse::<InnerFloat>().map(Float).map_err(|_| ())
+        }
+    }
+
+    pub trait CompleteRound {
+        fn complete(self, prec: u32) -> Float;
+    }
+
+    impl CompleteRound for Float {
+        fn complete(self, _prec: u32) -> Float {
+            self
+        }
+    }
+
+    pub trait Assign<T> {
+        fn assign(&mut self, val: T);
+    }
+
+    impl Assign<Float> for Float {
+        fn assign(&mut self, val: Float) {
+            self.0 = val.0;
+        }
+    }
+
+    impl Assign<&Float> for Float {
+        fn assign(&mut self, val: &Float) {
+            self.0 = val.0;
+        }
+    }
+
+    impl Assign<i32> for Float {
+        fn assign(&mut self, val: i32) {
+            self.0 = val as InnerFloat;
+        }
+    }
+
+    impl Assign<usize> for Float {
+        fn assign(&mut self, val: usize) {
+            self.0 = val as InnerFloat;
+        }
+    }
+
+    impl Assign<f64> for Float {
+        fn assign(&mut self, val: f64) {
+            self.0 = val as InnerFloat;
+        }
+    }
+
+    impl Assign<f32> for Float {
+        fn assign(&mut self, val: f32) {
+            self.0 = val as InnerFloat;
+        }
+    }
+
+    // Operator definitions
+    impl Add<&Float> for &Float {
+        type Output = Float;
+        fn add(self, rhs: &Float) -> Float {
+            Float(self.0 + rhs.0)
+        }
+    }
+
+    impl Add<Float> for &Float {
+        type Output = Float;
+        fn add(self, rhs: Float) -> Float {
+            Float(self.0 + rhs.0)
+        }
+    }
+
+    impl Add<&Float> for Float {
+        type Output = Float;
+        fn add(self, rhs: &Float) -> Float {
+            Float(self.0 + rhs.0)
+        }
+    }
+
+    impl Add<Float> for Float {
+        type Output = Float;
+        fn add(self, rhs: Float) -> Float {
+            Float(self.0 + rhs.0)
+        }
+    }
+
+    impl Sub<&Float> for &Float {
+        type Output = Float;
+        fn sub(self, rhs: &Float) -> Float {
+            Float(self.0 - rhs.0)
+        }
+    }
+
+    impl Sub<&Float> for Float {
+        type Output = Float;
+        fn sub(self, rhs: &Float) -> Float {
+            Float(self.0 - rhs.0)
+        }
+    }
+
+    impl Sub<Float> for &Float {
+        type Output = Float;
+        fn sub(self, rhs: Float) -> Float {
+            Float(self.0 - rhs.0)
+        }
+    }
+
+    impl Sub<Float> for Float {
+        type Output = Float;
+        fn sub(self, rhs: Float) -> Float {
+            Float(self.0 - rhs.0)
+        }
+    }
+
+    impl Mul<&Float> for &Float {
+        type Output = Float;
+        fn mul(self, rhs: &Float) -> Float {
+            Float(self.0 * rhs.0)
+        }
+    }
+
+    impl Mul<Float> for &Float {
+        type Output = Float;
+        fn mul(self, rhs: Float) -> Float {
+            Float(self.0 * rhs.0)
+        }
+    }
+
+    impl Mul<&Float> for Float {
+        type Output = Float;
+        fn mul(self, rhs: &Float) -> Float {
+            Float(self.0 * rhs.0)
+        }
+    }
+
+    impl Mul<Float> for Float {
+        type Output = Float;
+        fn mul(self, rhs: Float) -> Float {
+            Float(self.0 * rhs.0)
+        }
+    }
+
+    impl Mul<f64> for &Float {
+        type Output = Float;
+        fn mul(self, rhs: f64) -> Float {
+            Float(self.0 * rhs as InnerFloat)
+        }
+    }
+
+    impl Div<&Float> for &Float {
+        type Output = Float;
+        fn div(self, rhs: &Float) -> Float {
+            Float(self.0 / rhs.0)
+        }
+    }
+
+    impl Div<Float> for &Float {
+        type Output = Float;
+        fn div(self, rhs: Float) -> Float {
+            Float(self.0 / rhs.0)
+        }
+    }
+
+    impl Div<&Float> for Float {
+        type Output = Float;
+        fn div(self, rhs: &Float) -> Float {
+            Float(self.0 / rhs.0)
+        }
+    }
+
+    impl Div<Float> for Float {
+        type Output = Float;
+        fn div(self, rhs: Float) -> Float {
+            Float(self.0 / rhs.0)
+        }
+    }
+
+    impl Div<usize> for Float {
+        type Output = Float;
+        fn div(self, rhs: usize) -> Float {
+            Float(self.0 / rhs as InnerFloat)
+        }
+    }
+
+    impl Div<i32> for Float {
+        type Output = Float;
+        fn div(self, rhs: i32) -> Float {
+            Float(self.0 / rhs as InnerFloat)
+        }
+    }
+
+    impl Div<f64> for Float {
+        type Output = Float;
+        fn div(self, rhs: f64) -> Float {
+            Float(self.0 / rhs as InnerFloat)
+        }
+    }
+
+    impl Div<f64> for &Float {
+        type Output = Float;
+        fn div(self, rhs: f64) -> Float {
+            Float(self.0 / rhs as InnerFloat)
+        }
+    }
+
+    impl Div<f32> for Float {
+        type Output = Float;
+        fn div(self, rhs: f32) -> Float {
+            Float(self.0 / rhs as InnerFloat)
+        }
+    }
+
+    impl Div<f32> for &Float {
+        type Output = Float;
+        fn div(self, rhs: f32) -> Float {
+            Float(self.0 / rhs as InnerFloat)
+        }
+    }
+
+    impl Mul<usize> for Float {
+        type Output = Float;
+        fn mul(self, rhs: usize) -> Float {
+            Float(self.0 * rhs as InnerFloat)
+        }
+    }
+
+    impl Mul<i32> for Float {
+        type Output = Float;
+        fn mul(self, rhs: i32) -> Float {
+            Float(self.0 * rhs as InnerFloat)
+        }
+    }
+
+    // AddAssign
+    impl AddAssign<&Float> for Float {
+        fn add_assign(&mut self, rhs: &Float) {
+            self.0 += rhs.0;
+        }
+    }
+    impl AddAssign<Float> for Float {
+        fn add_assign(&mut self, rhs: Float) {
+            self.0 += rhs.0;
+        }
+    }
+
+    // SubAssign
+    impl SubAssign<&Float> for Float {
+        fn sub_assign(&mut self, rhs: &Float) {
+            self.0 -= rhs.0;
+        }
+    }
+    // MulAssign
+    impl MulAssign<&Float> for Float {
+        fn mul_assign(&mut self, rhs: &Float) {
+            self.0 *= rhs.0;
+        }
+    }
+    impl MulAssign<usize> for Float {
+        fn mul_assign(&mut self, rhs: usize) {
+            self.0 *= rhs as InnerFloat;
+        }
+    }
+    impl MulAssign<i32> for Float {
+        fn mul_assign(&mut self, rhs: i32) {
+            self.0 *= rhs as InnerFloat;
+        }
+    }
+    // DivAssign
+    impl DivAssign<usize> for Float {
+        fn div_assign(&mut self, rhs: usize) {
+            self.0 /= rhs as InnerFloat;
+        }
+    }
+    impl DivAssign<i32> for Float {
+        fn div_assign(&mut self, rhs: i32) {
+            self.0 /= rhs as InnerFloat;
+        }
+    }
+
+    // ShlAssign
+    impl ShlAssign<i32> for Float {
+        fn shl_assign(&mut self, rhs: i32) {
+            self.0 *= 2f64.powi(rhs) as InnerFloat;
+        }
+    }
+
+    impl PartialOrd for Float {
+        fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+            self.0.partial_cmp(&other.0)
+        }
+    }
+
+    impl PartialEq<f64> for Float {
+        fn eq(&self, other: &f64) -> bool {
+            self.0 == *other as InnerFloat
+        }
+    }
+    
+    impl PartialOrd<f64> for Float {
+        fn partial_cmp(&self, other: &f64) -> Option<Ordering> {
+            self.0.partial_cmp(&(*other as InnerFloat))
+        }
+    }
+
+    impl PartialEq<f32> for Float {
+        fn eq(&self, other: &f32) -> bool {
+            self.0 == *other as InnerFloat
+        }
+    }
+    
+    impl PartialOrd<f32> for Float {
+        fn partial_cmp(&self, other: &f32) -> Option<Ordering> {
+            self.0.partial_cmp(&(*other as InnerFloat))
+        }
+    }
+
+    impl std::fmt::Display for Float {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            std::fmt::Display::fmt(&self.0, f)
+        }
+    }
+    
+    // serde serialization/deserialization for Float wrapper
+    use serde::{Deserialize, Serialize, Serializer, Deserializer};
+    impl Serialize for Float {
+        fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+        where
+            S: Serializer,
+        {
+            serializer.serialize_f64(self.0 as f64)
+        }
+    }
+    
+    impl<'de> Deserialize<'de> for Float {
+        fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+        where
+            D: Deserializer<'de>,
+        {
+            let val = f64::deserialize(deserializer)?;
+            Ok(Float(val as InnerFloat))
+        }
+    }
+}

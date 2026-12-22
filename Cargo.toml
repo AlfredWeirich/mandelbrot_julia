@@ -1,0 +1,40 @@
+[package]
+name = "mandelbrot_julia"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+clap = { version = "4.6", features = ["derive"] }
+image = { version = "0.25", default-features = false, features = ["png","jpeg"] }
+rug = { version = "1.30", default-features = false, features = ["float","serde"], optional = true }
+sdl2 = { version = "^0.37.0" , features = ["ttf"] }
+bincode = "1.3.3"
+serde = { version = "1.0", features = ["derive"] }
+rayon = "1.12.0"
+font-kit = "0.14"
+
+
+[[bin]]
+name = "rug2"
+path = "src/rug2_main.rs"
+
+[[bin]]
+name = "image"
+path = "src/image_writer.rs"
+
+[[bin]]
+name = "dialog"
+path = "src/dialog.rs"
+
+[features]
+default = ["use_rug"]
+use_rug = ["dep:rug"]
+use_f64 = []
+use_f32 = []
+
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+strip=true
