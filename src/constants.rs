@@ -17,5 +17,3 @@ pub const EXPLODE_VAL: f32 = 1000000.0;
 pub const ZOOM_FACTOR: f32 = 1.5;
 pub const WIN_RESIZE_FACTOR: f32 = 2.0;
 pub const COORD_FILE: &str = "world_coord.txt";
-
-pub const SOCKET_PATH: &str = "/tmp/mandelbrot_socket";

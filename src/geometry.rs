@@ -465,8 +465,66 @@ impl WndRect {
     }
 }
 
-#[derive(Serialize, Deserialize, Copy, Clone)]
+#[derive(Serialize, Deserialize, Debug, Copy, Clone)]
 pub struct MandelbrotPoint {
     pub window_coord: (i32, i32),
     pub iterations: f64,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::constants::PRECISION;
+
+    #[test]
+    fn world_from_window_maps_center_and_corners_with_and_without_rotation() {
+        let min_x = Float::with_val(PRECISION, -2.0);
+        let max_x = Float::with_val(PRECISION, 2.0);
+        let min_y = Float::with_val(PRECISION, -1.0);
+        let max_y = Float::with_val(PRECISION, 1.0);
+        let cx = Float::with_val(PRECISION, 0.0);
+        let cy = Float::with_val(PRECISION, 0.0);
+
+        let mut out_x = Float::with_val(PRECISION, 0);
+        let mut out_y = Float::with_val(PRECISION, 0);
+        let mut s = GeometryScratchpad::new(PRECISION);
+
+        // Center pixel maps to (0, 0) regardless of rotation
+        let (sin90, cos90) = 90.0_f64.to_radians().sin_cos();
+        world_from_window(
+            50, 50, &max_x, &min_x, &max_y, &min_y, &cx, &cy, 100, 100, sin90, cos90, &mut out_x,
+            &mut out_y, &mut s,
+        );
+        assert!(out_x.to_f64().abs() < 1e-6);
+        assert!(out_y.to_f64().abs() < 1e-6);
+
+        // Top-left pixel (0, 0) with 0° maps to (-2.0, -1.0)
+        world_from_window(
+            0, 0, &max_x, &min_x, &max_y, &min_y, &cx, &cy, 100, 100, 0.0, 1.0, &mut out_x,
+            &mut out_y, &mut s,
+        );
+        assert!((out_x.to_f64() - (-2.0)).abs() < 1e-6);
+        assert!((out_y.to_f64() - (-1.0)).abs() < 1e-6);
+    }
+
+    #[test]
+    fn move_and_zoom_world_preserve_expected_spans() {
+        let mut world = WrldRect::with_val(
+            Float::with_val(PRECISION, -2.0),
+            Float::with_val(PRECISION, 2.0),
+            Float::with_val(PRECISION, -1.0),
+            Float::with_val(PRECISION, 1.0),
+        );
+        let delta = Float::with_val(PRECISION, 0.5);
+        move_world(MoveDirection::Right, 0.0, &delta, &mut world);
+        assert!((world.pnt1.x.to_f64() - (-1.5)).abs() < 1e-6);
+        assert!((world.pnt2.x.to_f64() - 2.5).abs() < 1e-6);
+
+        let wnd = WndRect::with_val(0, 100, 0, 100);
+        zoom_world(50, 50, &mut world, wnd, 2.0, 0.0);
+        let span_x = world.pnt2.x.to_f64() - world.pnt1.x.to_f64();
+        let span_y = world.pnt2.y.to_f64() - world.pnt1.y.to_f64();
+        assert!((span_x - 2.0).abs() < 1e-5);
+        assert!((span_y - 1.0).abs() < 1e-5);
+    }
 }

@@ -40,12 +40,15 @@ mod native {
             53 // Mock value
         }
 
+        #[allow(clippy::useless_conversion)]
         pub fn to_f64(&self) -> f64 {
-            self.0 as f64
+            f64::from(self.0)
         }
 
-        pub fn parse<S: AsRef<str>>(s: S) -> std::result::Result<Self, ()> {
-            s.as_ref().trim().parse::<InnerFloat>().map(Float).map_err(|_| ())
+        pub fn parse<S: AsRef<str>>(
+            s: S,
+        ) -> std::result::Result<Self, std::num::ParseFloatError> {
+            s.as_ref().trim().parse::<InnerFloat>().map(Float)
         }
     }
 
@@ -321,8 +324,9 @@ mod native {
         }
     }
 
-    // ShlAssign
+    // ShlAssign (matches rug::Float bit-shift scaling by 2^rhs)
     impl ShlAssign<i32> for Float {
+        #[allow(clippy::suspicious_op_assign_impl)]
         fn shl_assign(&mut self, rhs: i32) {
             self.0 *= 2f64.powi(rhs) as InnerFloat;
         }
@@ -367,11 +371,12 @@ mod native {
     // serde serialization/deserialization for Float wrapper
     use serde::{Deserialize, Serialize, Serializer, Deserializer};
     impl Serialize for Float {
+        #[allow(clippy::useless_conversion)]
         fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
         where
             S: Serializer,
         {
-            serializer.serialize_f64(self.0 as f64)
+            serializer.serialize_f64(f64::from(self.0))
         }
     }
     
