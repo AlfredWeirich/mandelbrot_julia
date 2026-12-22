@@ -85,7 +85,8 @@ Key Commands:
 - c / C (with optional Ctrl for 1° steps): Rotate viewport
 - Arrow keys: Pan viewport
 - a: Rebuild aspect ratio
-- r: Reset world coordinates & rotation
+- r: Reset to initial view (loaded world_coord.txt or default bounds)
+- Ctrl+r: Reset to full default Mandelbrot bounds
 - R: Load saved MandelbrotPoints data file
 - i / o (with optional Ctrl for fine zoom): Zoom in / out at cursor
 - d: Save PNG image and world coordinates
@@ -208,6 +209,7 @@ enum Message {
     ZoomCenter(window::Id, f32),
     Pan(window::Id, PanDir),
     ResetWorld(window::Id),
+    ResetFullWorld(window::Id),
     RebuildAspect(window::Id),
     SaveImageAndWorld(window::Id),
     SavePointsData(window::Id),
@@ -246,6 +248,8 @@ impl From<PanDir> for MoveDirection {
 /// Per-window fractal state owning its [`AppState`] and [`MultiChart`] grid.
 struct WindowState {
     state: AppState,
+    initial_world: WrldRect,
+    initial_angle: f64,
     grid: MultiChart,
     render_generation: u64,
     is_computing: bool,
@@ -282,8 +286,13 @@ impl WindowState {
             .with_y_space(0)
             .with_theme(ChartTheme::dark());
 
+        let initial_world = state.world.clone();
+        let initial_angle = state.angle;
+
         Self {
             state,
+            initial_world,
+            initial_angle,
             grid,
             render_generation: 0,
             is_computing: false,
@@ -809,6 +818,13 @@ impl FractalDaemon {
             }
             Message::ResetWorld(id) => {
                 if let Some(win) = self.windows.get_mut(&id) {
+                    win.state.world = win.initial_world.clone();
+                    win.state.angle = win.initial_angle;
+                }
+                self.schedule_render(id)
+            }
+            Message::ResetFullWorld(id) => {
+                if let Some(win) = self.windows.get_mut(&id) {
                     win.state.angle = 0.0;
                     win.state.world.reset_world();
                 }
@@ -1074,6 +1090,7 @@ impl FractalDaemon {
                         .map_or(0, |w| (w.state.coloring + 1) % COLORING_COUNT);
                     self.update(Message::SelectColoring(id, ColoringOption(next)))
                 }
+                "r" if modifiers.control() => self.update(Message::ResetFullWorld(id)),
                 "r" if !modifiers.shift() => self.update(Message::ResetWorld(id)),
                 "R" | "r" => self.spawn_load_points_data(id),
                 "i" | "I" => self.zoom_at_cursor(id, modifiers, true),
@@ -1448,7 +1465,9 @@ impl FractalDaemon {
             .push(button(text("←").size(12)).on_press(Message::Pan(id, PanDir::Left)))
             .push(button(text("↑").size(12)).on_press(Message::Pan(id, PanDir::Up)))
             .push(button(text("↓").size(12)).on_press(Message::Pan(id, PanDir::Down)))
-            .push(button(text("→").size(12)).on_press(Message::Pan(id, PanDir::Right)));
+            .push(button(text("→").size(12)).on_press(Message::Pan(id, PanDir::Right)))
+            .push(Space::new().width(Length::Fill))
+            .push(button(text("Full").size(12)).on_press(Message::ResetFullWorld(id)));
 
         let io_row = Row::new()
             .spacing(6)
@@ -1678,16 +1697,20 @@ fn build_initial_app_state(args: &Cli) -> AppState {
         frame_idx: 0,
     };
 
-    if args.reload {
-        let path = format!("{}/{}", args.directory, args.world_file);
+    let path = format!("{}/{}", args.directory, args.world_file);
+    let custom_location = args.directory != "./" || args.world_file != COORD_FILE;
+    let should_load = args.reload
+        || (!args.is_julia && custom_location && std::path::Path::new(&path).is_file());
+
+    if should_load {
         match load_world_file(&path) {
             Ok((world, angle)) => {
-                tracing::info!(path = %path, angle, "reloaded world coordinates");
+                tracing::info!(path = %path, angle, "loaded world coordinates");
                 state.world = world;
                 state.angle = angle;
             }
             Err(err) => {
-                tracing::warn!(path = %path, error = %err, "failed to reload world file, using default bounds");
+                tracing::warn!(path = %path, error = %err, "failed to load world file, using default bounds");
             }
         }
     }
@@ -1745,4 +1768,30 @@ fn main() -> iced::Result {
     .subscription(FractalDaemon::subscription)
     .antialiasing(true)
     .run()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn loads_world_coords_with_dir_flag_and_with_reload_flag() {
+        for argv in [
+            vec!["mandelbrot_ui", "-d", "antennen"],
+            vec!["mandelbrot_ui", "-r", "-d", "antennen"],
+            vec!["mandelbrot_ui", "--reload", "-d", "./galaxie"],
+        ] {
+            let cli = Cli::try_parse_from(&argv).expect("cli parses");
+            let state = build_initial_app_state(&cli);
+            println!(
+                "argv={argv:?} -> x1={}, x2={}, angle={}",
+                state.world.pnt1.x, state.world.pnt2.x, state.angle
+            );
+            assert!(
+                (state.world.pnt1.x.to_f64() - (-1.6746536157508)).abs() < 1e-10,
+                "expected loaded world coords for {argv:?}, got x1={}",
+                state.world.pnt1.x
+            );
+        }
+    }
 }

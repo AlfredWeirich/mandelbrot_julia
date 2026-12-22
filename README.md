@@ -40,10 +40,10 @@ For maximum CPU throughput on your machine:
 RUSTFLAGS="-C target-cpu=native" cargo run --release
 ```
 
-Reload one of the saved coordinate locations (for example `./galaxie`):
+Reload one of the saved coordinate locations (for example `./galaxie` or `./antennen` — `world_coord.txt` is loaded automatically when present in a `-d` directory):
 
 ```bash
-cargo run --release -- --reload --directory ./galaxie
+cargo run --release -- -d ./galaxie
 ```
 
 Start directly in Julia set mode with animated orbit frame export:
@@ -85,12 +85,40 @@ cargo run --release -- \
 | `a` | Restore default aspect ratio |
 | `h` | Toggle cumulative histogram equalization (instant recolor) |
 | `n` | Cycle to the next coloring algorithm (instant recolor) |
-| `r` | Reset world coordinates and rotation angle |
+| `r` | Reset to the initial view of this window (loaded `world_coord.txt` or default bounds) |
+| `Ctrl+r` | Reset to the full default Mandelbrot bounds (`angle = 0°`) |
 | `R` (`Shift+r`) | Load saved `MandelbrotPoints` binary data file |
 | `d` | Save `pic_{w}x{h}.png` and `world_coord.txt` |
 | `D` (`Shift+d`) | Save `MandelbrotPoints` binary file (`data_{w}x{h}`) |
 | `j` / `J` | Toggle Julia orbit animation (in Julia windows) |
 | `t` | Show / hide the telemetry & controls sidebar (also via `Hide (t)` / `Show (t)` button) |
+
+### Sidebar Controls & Buttons
+
+The collapsible sidebar displays live telemetry (rotation angle, `X/Y` bounds & spans, buffer size, Rayon thread count, hovered complex cursor coordinate, and Julia `c` parameter) alongside grouped controls:
+
+| Section | Control | Function |
+| :--- | :--- | :--- |
+| **Header** | `Hide (t)` / `Show (t)` | Collapse the sidebar for a full-window fractal view, or restore it via the floating `Show (t)` button in the top-right corner |
+| **Coloring** | Coloring dropdown | Select any of the 6 palettes (`smooth_color`, `simple_color_1..3`, `procedural_color`, `range_color`) with instant recoloring |
+| **Coloring** | `Histogram Equalization (h)` | Toggle cumulative histogram contrast normalization without recomputing iterations |
+| **Cartesius Views** | `Show Iteration Histogram` | Toggle a live interactive 2D escape-time distribution chart next to the fractal |
+| **Cartesius Views** | `Logarithmic Y-Axis` | Switch the iteration histogram between logarithmic and linear Y scaling (shown when the histogram is enabled) |
+| **Cartesius Views** | `Show 3D Textured Surface` | Toggle an interactive GPU-textured 3D height-field landscape (`z = ln(1 + iter)`) draped with the current fractal image |
+| **Navigation** | `Zoom +` / `Zoom −` | Zoom in or out around the viewport center by `--zoom-factor` |
+| **Navigation** | `Reset` | Reset to the initial view of this window (loaded `world_coord.txt` or default bounds) |
+| **Navigation** | `Full` | Reset to the full default Mandelbrot bounds (`angle = 0°`, shortcut `Ctrl+r`) |
+| **Navigation** | `Aspect` | Resize window height to restore the default aspect ratio |
+| **Navigation** | `-10°` / `-1°` / `0°` / `+1°` / `+10°` | Rotate the viewport in coarse (`10°`) or fine (`1°`) steps, or reset rotation to `0°` |
+| **Navigation** | `←` / `↑` / `↓` / `→` | Pan the viewport in the current rotated coordinate frame |
+| **Julia Animation** *(Julia windows only)* | `Animate Julia Orbit (J)` | Start or stop animating the Julia constant `c` along its circular orbit |
+| **Julia Animation** *(Julia windows only)* | `Save Animation PNGs` | Export each rendered animation frame as `<directory>/frame_0000.png`, … for one full revolution |
+| **Storage & Export** | `Save PNG` | Save `<directory>/pic_<w>x<h>.png` together with `<directory>/world_coord.txt` (off-thread) |
+| **Storage & Export** | `Save Data` | Serialize computed iteration data (`MandelbrotPoints`) to `<directory>/data_<w>x<h>` |
+| **Storage & Export** | `Load` | Load previously saved iteration data from `<directory>/<data-file>` without recomputing |
+| **Storage & Export** | `Grid PNG` / `Grid SVG` | Export the active `cartesius` dashboard (fractal + any visible histogram/3D tiles) to `<directory>/cartesius_<w>x<h>.png` or `.svg` |
+| **Storage & Export** | `3D GIF` | Render a 24-frame turntable animated GIF of the 3D fractal landscape to `<directory>/fractal_3d_<w>x<h>.gif` (works even while the 3D tile is hidden) |
+| **Storage & Export** | `Open HTML` | Generate a self-contained interactive HTML5/SVG report and open it in the default web browser |
 
 ---
 
@@ -104,7 +132,7 @@ cargo run --release -- [OPTIONS]
 
 | Flag | Default | Description |
 | :--- | :--- | :--- |
-| `-r`, `--reload` | `false` | Load initial world bounds and rotation angle from `<directory>/<world-file>` |
+| `-r`, `--reload` | `false` | Force-load initial world bounds and rotation angle from `<directory>/<world-file>` (also loaded automatically when `-d` or `-c` points to an existing world file in Mandelbrot mode) |
 | `-d`, `--directory <DIR>` | `./` | Directory used for reading/writing images, coordinates, data files, and exports |
 | `-c`, `--world-file <FILE>` | `world_coord.txt` | World coordinate file name |
 | `-D`, `--data-file <FILE>` | `world_data` | Binary iteration data file loaded on `Shift+R` / **Load** |
@@ -178,7 +206,7 @@ cargo run --release --bin image -- \
      -f png \
      --is-julia --julia-cr 0.285 --julia-ci 0.01
    ```
-   The finished high-resolution image is written to the same directory as `<directory>/pic_<w>x<h>.<ext>` (or `julia_<w>x<h>.<ext>`). You can also reopen any saved location in the GUI later via `cargo run --release -- -r -d ./my_fractal`.
+   The finished high-resolution image is written to the same directory as `<directory>/pic_<w>x<h>.<ext>` (or `julia_<w>x<h>.<ext>`). You can also reopen any saved location in the GUI later via `cargo run --release -- -d ./my_fractal`.
 
 ---
 
