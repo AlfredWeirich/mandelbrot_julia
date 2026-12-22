@@ -143,6 +143,43 @@ cargo run --release --bin image -- \
 | `--julia-cr <STR>` | `0.285` | Real part of Julia constant `c` |
 | `--julia-ci <STR>` | `0.01` | Imaginary part of Julia constant `c` |
 
+### Workflow: `mandelbrot_ui` → `image` (High-Resolution Rendering)
+
+`mandelbrot_ui` and the headless `image` binary are designed to work together: explore interactively at screen resolution first, then re-render the exact same view at poster resolution.
+
+1. **Explore and save coordinates in `mandelbrot_ui`:**
+   Start the explorer pointing to a target directory (defaults to `./` if `-d` is omitted):
+   ```bash
+   cargo run --release -- -d ./my_fractal
+   ```
+   Zoom, pan, and rotate until you find an interesting view, then press **`d`** (or click **Save PNG** in the sidebar).
+
+2. **Where the saved files live:**
+   `mandelbrot_ui` writes two files into `<directory>` (e.g. `./my_fractal/`):
+   - `pic_<w>x<h>.png` — a preview image at the current window resolution.
+   - `world_coord.txt` (or the custom name passed via `-c` / `--world-file`) — 5 plain-text lines storing the full-precision bounds (`x_min`, `y_min`, `x_max`, `y_max`) and the rotation angle in degrees (`angle`).
+
+3. **Re-render at high resolution with `image`:**
+   Point `--bin image` to the same directory (`-d`, and `-c` if you used a custom world file name) and pick your desired resolution, format, and coloring:
+   ```bash
+   # Mandelbrot high-res lossless PNG (height derived from ASPECT_RATIO unless -H is given)
+   cargo run --release --bin image -- \
+     -d ./my_fractal \
+     -w 4000 \
+     -f png \
+     --coloring 0 \
+     --histogram
+   ```
+   For a Julia view saved from a Julia window, pass the matching `c` coordinates shown in the sidebar:
+   ```bash
+   cargo run --release --bin image -- \
+     -d ./my_fractal \
+     -w 4000 \
+     -f png \
+     --is-julia --julia-cr 0.285 --julia-ci 0.01
+   ```
+   The finished high-resolution image is written to the same directory as `<directory>/pic_<w>x<h>.<ext>` (or `julia_<w>x<h>.<ext>`). You can also reopen any saved location in the GUI later via `cargo run --release -- -r -d ./my_fractal`.
+
 ---
 
 ## Precision Backends (Cargo Features)
@@ -151,9 +188,11 @@ Choose the numerical precision at compile time via Cargo feature flags:
 
 | Feature | Precision | Speed | External C Libs | Command |
 | :--- | :--- | :--- | :--- | :--- |
-| `use_rug` *(default)* | 128-bit MPFR (`rug::Float`) | High (deep zoom) | GMP / MPFR | `cargo run --release` |
+| `use_rug` *(default)* | Configurable MPFR (`rug::Float`, default 128-bit) | High (deep zoom) | GMP / MPFR | `cargo run --release` |
 | `use_f64` | IEEE 754 `f64` | Very fast | None | `cargo run --release --no-default-features --features use_f64` |
 | `use_f32` | IEEE 754 `f32` | Fastest | None | `cargo run --release --no-default-features --features use_f32` |
+
+> **Tip:** When using the `use_rug` backend, you can adjust the bit precision (e.g. `256` or `512` bits for extreme deep zooms) by changing `pub const PRECISION: u32` in `src/constants.rs` (default: `128`).
 
 ---
 
