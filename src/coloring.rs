@@ -37,82 +37,91 @@ pub fn get_color_name(coloring: u8) -> &'static str {
     }
 }
 
-/// Maps an escape-time iteration count to an [`Rgb`] color using the selected algorithm index.
+/// Maps an escape-time iteration count to an [`Rgb`] color using the selected algorithm index
+/// and the default [`MAX_DIVERGENCE_ITER`] limit.
 #[must_use]
 pub fn color_for_iteration(coloring: u8, iterations: f64) -> Rgb {
+    color_for_iteration_with_max_iter(coloring, iterations, MAX_DIVERGENCE_ITER)
+}
+
+/// Maps an escape-time iteration count to an [`Rgb`] color using the selected algorithm index
+/// and an explicit `max_iter` interior threshold.
+#[must_use]
+pub fn color_for_iteration_with_max_iter(coloring: u8, iterations: f64, max_iter: usize) -> Rgb {
+    let max_iter = max_iter.max(1);
     match coloring % COLORING_COUNT {
-        5 => range_color(iterations),
+        5 => range_color_with_max_iter(iterations, max_iter),
         1 => simple_color_1(iterations),
-        2 => simple_color_2(iterations),
-        3 => simple_color_3(iterations),
-        4 => procedural_color(iterations),
-        0 => smooth_color(iterations),
+        2 => simple_color_2_with_max_iter(iterations, max_iter),
+        3 => simple_color_3_with_max_iter(iterations, max_iter),
+        4 => procedural_color_with_max_iter(iterations, max_iter),
+        0 => smooth_color_with_max_iter(iterations, max_iter),
         _ => Rgb::new(0, 0, 0),
     }
 }
 
-/// Normalizes escape-time iteration counts via a cumulative histogram for higher contrast.
+/// Normalizes escape-time iteration counts via a cumulative histogram for higher contrast
+/// using [`MAX_DIVERGENCE_ITER`].
 pub fn histogram_coloring_1(
     resized_window: &WndRect,
     mandelbrot_points: &[MandelbrotPoint],
 ) -> Vec<MandelbrotPoint> {
-    // Step 1: Create a histogram of iteration counts
-    let mut histogram = vec![0u32; MAX_DIVERGENCE_ITER + 1];
-    let mut iterations_map = vec![vec![0u32; resized_window.pnt2.y]; resized_window.pnt2.x];
+    histogram_coloring_1_with_max_iter(resized_window, mandelbrot_points, MAX_DIVERGENCE_ITER)
+}
 
-    for (x, column) in iterations_map
-        .iter_mut()
-        .enumerate()
-        .take(resized_window.pnt2.x)
-    {
-        for (y, value) in column.iter_mut().enumerate().take(resized_window.pnt2.y) {
-            let index = y * resized_window.pnt2.x + x;
-            if index < mandelbrot_points.len() {
-                let iter_count = mandelbrot_points[index].iterations.floor() as usize;
-                *value = iter_count as u32;
+/// Normalizes escape-time iteration counts via a cumulative histogram for higher contrast
+/// using an explicit `max_iter` interior threshold.
+pub fn histogram_coloring_1_with_max_iter(
+    _resized_window: &WndRect,
+    mandelbrot_points: &[MandelbrotPoint],
+    max_iter: usize,
+) -> Vec<MandelbrotPoint> {
+    let max_iter = max_iter.max(1);
+    let mut histogram = vec![0u32; max_iter + 1];
 
-                if iter_count < MAX_DIVERGENCE_ITER {
-                    histogram[iter_count] += 1;
-                }
-            }
+    for mp in mandelbrot_points {
+        let iter_count = if mp.iterations.is_finite() && mp.iterations >= 0.0 {
+            mp.iterations.floor() as usize
+        } else {
+            0
+        };
+        if iter_count < max_iter {
+            histogram[iter_count] += 1;
         }
     }
 
-    // Step 2: Calculate cumulative distribution
+    let mut cumulative_histogram = vec![0u32; max_iter + 1];
     let mut total = 0u32;
-    for hist_value in histogram.iter().take(MAX_DIVERGENCE_ITER) {
-        total += hist_value;
+    for i in 0..max_iter {
+        total += histogram[i];
+        cumulative_histogram[i] = total;
     }
 
-    let mut cumulative_histogram = vec![0u32; MAX_DIVERGENCE_ITER + 1];
-    let mut cumulative_sum = 0u32;
-    for i in 0..MAX_DIVERGENCE_ITER {
-        cumulative_sum += histogram[i];
-        cumulative_histogram[i] = cumulative_sum;
-    }
+    let mut new_points = Vec::with_capacity(mandelbrot_points.len());
+    let max_iter_f64 = max_iter as f64;
+    let inv_total = if total == 0 {
+        0.0
+    } else {
+        255.0 / f64::from(total)
+    };
 
-    let mut new_points = mandelbrot_points.to_vec();
-
-    for (x, column) in iterations_map
-        .iter()
-        .enumerate()
-        .take(resized_window.pnt2.x)
-    {
-        for (y, &iter_count) in column.iter().enumerate().take(resized_window.pnt2.y) {
-            let index = y * resized_window.pnt2.x + x;
-
-            if index < mandelbrot_points.len() {
-                let iterations = if iter_count >= MAX_DIVERGENCE_ITER as u32 {
-                    MAX_DIVERGENCE_ITER as f64
-                } else if total == 0 {
-                    0.0
-                } else {
-                    255.0 * (cumulative_histogram[iter_count as usize] as f64 / total as f64)
-                };
-
-                new_points[index].iterations = iterations;
-            }
-        }
+    for mp in mandelbrot_points {
+        let iter_count = if mp.iterations.is_finite() && mp.iterations >= 0.0 {
+            mp.iterations.floor() as usize
+        } else {
+            0
+        };
+        let iterations = if iter_count >= max_iter {
+            max_iter_f64
+        } else if total == 0 {
+            0.0
+        } else {
+            f64::from(cumulative_histogram[iter_count]) * inv_total
+        };
+        new_points.push(MandelbrotPoint {
+            window_coord: mp.window_coord,
+            iterations,
+        });
     }
     new_points
 }
@@ -164,31 +173,31 @@ pub fn histogram_coloring_2(resized_window: &WndRect, mandelbrot_points: &mut [M
     }
 }
 
-/// Smooth HSV-based continuous coloring.
+/// Smooth HSV-based continuous coloring using [`MAX_DIVERGENCE_ITER`].
 #[must_use]
 pub fn smooth_color(iterations: f64) -> Rgb {
-    // 1. Direkter Cast auf f32. Farbwerte brauchen keine f64-Präzision,
-    // f32-ALU-Operationen sind oft minimal schneller.
+    smooth_color_with_max_iter(iterations, MAX_DIVERGENCE_ITER)
+}
+
+/// Smooth HSV-based continuous coloring with an explicit `max_iter` interior threshold.
+#[must_use]
+pub fn smooth_color_with_max_iter(iterations: f64, max_iter: usize) -> Rgb {
     let iter_f32 = iterations as f32;
 
-    if iter_f32 >= MAX_DIVERGENCE_ITER as f32 {
+    if iter_f32 >= max_iter as f32 {
         return Rgb::new(0, 0, 0);
     }
 
     let hue = (iter_f32 * 0.05).fract();
-
-    // 2. Den Faktor (hue * 6.0) nur einmal berechnen
     let h6 = hue * 6.0;
 
     let s = 0.8;
     let v = 1.0;
 
-    // 3. Die Shader-Logik kompakt formuliert
     let r = (h6 - 3.0).abs() - 1.0;
     let g = 2.0 - (h6 - 2.0).abs();
     let b = 2.0 - (h6 - 4.0).abs();
 
-    // 4. clamp und mix in einem Rutsch.
     let final_r = v * (1.0 - s + s * r.clamp(0.0, 1.0));
     let final_g = v * (1.0 - s + s * g.clamp(0.0, 1.0));
     let final_b = v * (1.0 - s + s * b.clamp(0.0, 1.0));
@@ -200,10 +209,16 @@ pub fn smooth_color(iterations: f64) -> Rgb {
     )
 }
 
-/// Trigonometric procedural palette coloring.
+/// Trigonometric procedural palette coloring using [`MAX_DIVERGENCE_ITER`].
 #[must_use]
 pub fn procedural_color(iterations: f64) -> Rgb {
-    let hue = (iterations as f32 / MAX_DIVERGENCE_ITER as f32) * 360.0;
+    procedural_color_with_max_iter(iterations, MAX_DIVERGENCE_ITER)
+}
+
+/// Trigonometric procedural palette coloring with an explicit `max_iter` normalization scale.
+#[must_use]
+pub fn procedural_color_with_max_iter(iterations: f64, max_iter: usize) -> Rgb {
+    let hue = (iterations as f32 / max_iter.max(1) as f32) * 360.0;
     let r = (hue.sin() * 127.0 + 90.0) as u8;
     let g = (hue.sin().cos() * 127.0 + 90.0) as u8;
     let b = ((hue * 1.5).sin() * 127.0 + 90.0) as u8;
@@ -219,10 +234,16 @@ pub fn simple_color_1(iterations: f64) -> Rgb {
     Rgb::new((r % 255) as u8, (g % 255) as u8, (b % 255) as u8)
 }
 
-/// Simple gradient coloring with black interior (#2).
+/// Simple gradient coloring with black interior (#2) using [`MAX_DIVERGENCE_ITER`].
 #[must_use]
 pub fn simple_color_2(iter: f64) -> Rgb {
-    if iter >= MAX_DIVERGENCE_ITER as f64 {
+    simple_color_2_with_max_iter(iter, MAX_DIVERGENCE_ITER)
+}
+
+/// Simple gradient coloring with black interior (#2) and explicit `max_iter`.
+#[must_use]
+pub fn simple_color_2_with_max_iter(iter: f64, max_iter: usize) -> Rgb {
+    if iter >= max_iter as f64 {
         Rgb::new(0, 0, 0)
     } else {
         let r = ((iter * 16.0) as usize % 255) as u8;
@@ -233,10 +254,16 @@ pub fn simple_color_2(iter: f64) -> Rgb {
     }
 }
 
-/// High-frequency modulo coloring with black interior (#3).
+/// High-frequency modulo coloring with black interior (#3) using [`MAX_DIVERGENCE_ITER`].
 #[must_use]
 pub fn simple_color_3(iter: f64) -> Rgb {
-    if iter >= MAX_DIVERGENCE_ITER as f64 {
+    simple_color_3_with_max_iter(iter, MAX_DIVERGENCE_ITER)
+}
+
+/// High-frequency modulo coloring with black interior (#3) and explicit `max_iter`.
+#[must_use]
+pub fn simple_color_3_with_max_iter(iter: f64, max_iter: usize) -> Rgb {
+    if iter >= max_iter as f64 {
         Rgb::new(0, 0, 0)
     } else {
         let r = ((iter * 255.0) as usize % 255) as u8;
@@ -272,21 +299,28 @@ pub fn color_up_down(
     Rgb::new(r, g, b)
 }
 
-/// Piecewise range-interpolated coloring.
+/// Piecewise range-interpolated coloring using [`MAX_DIVERGENCE_ITER`].
 #[must_use]
 pub fn range_color(iter: f64) -> Rgb {
+    range_color_with_max_iter(iter, MAX_DIVERGENCE_ITER)
+}
+
+/// Piecewise range-interpolated coloring scaled proportionally to `max_iter`.
+#[must_use]
+pub fn range_color_with_max_iter(iter: f64, max_iter: usize) -> Rgb {
     struct RangeColor {
-        to: f64,
+        to_frac: f64,
         direction: bool,
         end_color: Rgb,
     }
+    let scale = max_iter.max(1) as f64;
     let mut previous_start: f64 = 0.0;
     let mut previous_color = Rgb::new(255, 0, 0);
 
     #[rustfmt::skip]
     static RANGES: [RangeColor; 2] = [
-        RangeColor { to: 400.0, direction: false, end_color: Rgb::new(0, 255, 0) },
-        RangeColor { to: 800.0, direction: false, end_color: Rgb::new(0, 0, 255) },
+        RangeColor { to_frac: 0.4, direction: false, end_color: Rgb::new(0, 255, 0) },
+        RangeColor { to_frac: 0.8, direction: false, end_color: Rgb::new(0, 0, 255) },
     ];
 
     let power: f32 = 0.75;
@@ -295,7 +329,7 @@ pub fn range_color(iter: f64) -> Rgb {
         .iter()
         .find_map(|range| {
             let start = previous_start;
-            let end = range.to;
+            let end = range.to_frac * scale;
             if iter >= start && iter < end {
                 Some(color_up_down(
                     range.direction,

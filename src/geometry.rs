@@ -204,8 +204,12 @@
 //     pub iterations: f64,
 // }
 
-use crate::constants::{X_MAX_WORLD, X_MIN_WORLD, Y_MAX_WORLD, Y_MIN_WORLD};
-use crate::number::{Assign, CompleteRound, Float};
+use crate::constants::{
+    MAX_DIVERGENCE_ITER, PRECISION, X_MAX_WORLD, X_MIN_WORLD, Y_MAX_WORLD, Y_MIN_WORLD,
+};
+use crate::number::{
+    Assign, CompleteRound, Float, IS_RUG_BACKEND, MAX_DYNAMIC_PRECISION, float_exp, set_float_prec,
+};
 use serde::{Deserialize, Serialize};
 
 // --- DIRECTION ENUM ---
@@ -404,7 +408,7 @@ impl WrldPnt {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(PartialEq, Debug, Clone, Serialize, Deserialize)]
 pub struct WrldRect {
     pub pnt1: WrldPnt,
     pub pnt2: WrldPnt,
@@ -419,13 +423,88 @@ impl WrldRect {
     }
 
     pub fn reset_world(&mut self) -> &mut Self {
-        let prec = self.pnt1.x.prec();
-        self.pnt1.x.assign(Float::with_val(prec, X_MIN_WORLD));
-        self.pnt2.x.assign(Float::with_val(prec, X_MAX_WORLD));
-        self.pnt1.y.assign(Float::with_val(prec, Y_MIN_WORLD));
-        self.pnt2.y.assign(Float::with_val(prec, Y_MAX_WORLD));
+        self.pnt1.x = Float::with_val(PRECISION, X_MIN_WORLD);
+        self.pnt2.x = Float::with_val(PRECISION, X_MAX_WORLD);
+        self.pnt1.y = Float::with_val(PRECISION, Y_MIN_WORLD);
+        self.pnt2.y = Float::with_val(PRECISION, Y_MAX_WORLD);
         self
     }
+}
+
+/// Automatically scales MPFR significand precision upward when zooming deeper than the current
+/// bit width can accurately resolve across `window` pixels.
+///
+/// Returns the active bit precision of `world` after any upgrade (no-op on `use_f64`/`use_f32`).
+pub fn ensure_world_precision(world: &mut WrldRect, window: WndRect) -> u32 {
+    let current_prec = world.pnt1.x.prec();
+    if !IS_RUG_BACKEND {
+        return current_prec;
+    }
+
+    let dx = Float::with_val(current_prec, &world.pnt2.x - &world.pnt1.x);
+    let dy = Float::with_val(current_prec, &world.pnt2.y - &world.pnt1.y);
+    let min_exp = match (float_exp(&dx), float_exp(&dy)) {
+        (Some(ex), Some(ey)) => ex.min(ey),
+        (Some(ex), None) => ex,
+        (None, Some(ey)) => ey,
+        (None, None) => return current_prec,
+    };
+
+    let max_dim = window.pnt2.x.max(window.pnt2.y).max(1);
+    let pixel_bits = (usize::BITS - max_dim.leading_zeros()).max(10);
+    // Require pixel resolution + 40 guard bits below the world span exponent.
+    let needed = ((-min_exp).max(0) as u32)
+        .saturating_add(pixel_bits)
+        .saturating_add(40);
+    let target_prec = needed
+        .max(PRECISION)
+        .div_ceil(64)
+        .saturating_mul(64)
+        .min(MAX_DYNAMIC_PRECISION);
+
+    if target_prec > current_prec {
+        set_float_prec(&mut world.pnt1.x, target_prec);
+        set_float_prec(&mut world.pnt2.x, target_prec);
+        set_float_prec(&mut world.pnt1.y, target_prec);
+        set_float_prec(&mut world.pnt2.y, target_prec);
+        tracing::info!(
+            from_bits = current_prec,
+            to_bits = target_prec,
+            "upgraded MPFR world precision for deep zoom"
+        );
+        target_prec
+    } else {
+        current_prec
+    }
+}
+
+/// Computes a smooth, zoom-depth-adapted maximum iteration budget for `world`.
+///
+/// Starts at [`MAX_DIVERGENCE_ITER`] (`1000`) for the default Mandelbrot bounds and scales
+/// monotonically with `log10(zoom_depth)^1.5`, rounded to multiples of `100` and clamped
+/// to `[MAX_DIVERGENCE_ITER, 50_000]`.
+#[must_use]
+pub fn auto_max_iter_for_world(world: &WrldRect) -> usize {
+    let prec = world.pnt1.x.prec();
+    let dx = Float::with_val(prec, &world.pnt2.x - &world.pnt1.x);
+    let dy = Float::with_val(prec, &world.pnt2.y - &world.pnt1.y);
+    let span_f64 = dx.to_f64().abs().min(dy.to_f64().abs());
+
+    let zoom_decades = if span_f64.is_finite() && span_f64 > 1e-250 {
+        (2.0 / span_f64).max(1.0).log10()
+    } else {
+        let min_exp = match (float_exp(&dx), float_exp(&dy)) {
+            (Some(ex), Some(ey)) => ex.min(ey),
+            (Some(ex), None) => ex,
+            (None, Some(ey)) => ey,
+            (None, None) => return MAX_DIVERGENCE_ITER,
+        };
+        ((2 - min_exp) as f64 * std::f64::consts::LOG10_2).max(0.0)
+    };
+
+    let raw = MAX_DIVERGENCE_ITER as f64 + 200.0 * zoom_decades.powf(1.5);
+    let rounded = ((raw / 100.0).round() as usize) * 100;
+    rounded.clamp(MAX_DIVERGENCE_ITER, 50_000)
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]

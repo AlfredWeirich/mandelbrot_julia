@@ -9,9 +9,8 @@
 //! - Integrated telemetry and control sidebar with instant recoloring and keyboard shortcuts.
 
 use std::collections::BTreeMap;
-use std::fs::File;
-use std::io::{BufRead, BufReader, Write};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use bytes::Bytes;
@@ -29,23 +28,26 @@ use iced::{Alignment, Background, Border, Color, Element, Length, Size, Subscrip
 use mandelbrot_julia::app::AppState;
 use mandelbrot_julia::charts::{
     DEFAULT_SURFACE_GRID_X, DEFAULT_SURFACE_GRID_Y, build_fractal_surface_3d_chart,
-    build_iteration_histogram_chart,
+    build_iteration_histogram_chart_with_max_iter,
 };
 use mandelbrot_julia::coloring::{COLORING_COUNT, get_color_name};
 use mandelbrot_julia::constants::{
-    ASPECT_RATIO, COORD_FILE, PRECISION, WIN_RESIZE_FACTOR, X_MAX_WORLD, X_MIN_WORLD, Y_MAX_WORLD,
-    Y_MIN_WORLD, ZOOM_FACTOR,
+    ASPECT_RATIO, COORD_FILE, MAX_DIVERGENCE_ITER, PRECISION, WIN_RESIZE_FACTOR, X_MAX_WORLD,
+    X_MIN_WORLD, Y_MAX_WORLD, Y_MIN_WORLD, ZOOM_FACTOR,
 };
 use mandelbrot_julia::engine::{
-    RenderRequest, RgbaRenderOutput, compute_fractal_rgba, recolor_rgba,
+    RenderRequest, RgbaRenderOutput, compute_fractal_rgba_cancellable, recolor_rgba_with_max_iter,
+    should_use_progressive_preview,
 };
+use mandelbrot_julia::fractal::{ComputePrecision, select_compute_precision};
 use mandelbrot_julia::geometry::{
     GeometryScratchpad, MandelbrotPoint, MoveDirection, WndPnt, WndRect, WrldPnt, WrldRect,
-    move_world, world_from_window, zoom_world,
+    auto_max_iter_for_world, ensure_world_precision, move_world, world_from_window, zoom_world,
 };
 use mandelbrot_julia::number::{CompleteRound, Float};
 use mandelbrot_julia::storage::{
-    create_or_use_directory, load_vector_from_file, save_vector_to_file,
+    FractalScene, SCENE_FILE, create_or_use_directory, load_scene_or_world, load_vector_from_file,
+    save_vector_to_file, scene_or_world_exists,
 };
 
 /// Width of the collapsible telemetry & control sidebar in logical pixels.
@@ -54,8 +56,14 @@ const SIDEBAR_WIDTH: f32 = 290.0;
 const INITIAL_WINDOW_HEIGHT: f32 = 900.0;
 /// Debounce interval before re-rendering after interactive window resizing.
 const RESIZE_DEBOUNCE: Duration = Duration::from_millis(120);
-/// Interval between Julia animation steps.
-const JULIA_ANIM_INTERVAL: Duration = Duration::from_millis(150);
+/// Interval between Julia animation steps (~30 FPS target; gated by `!is_computing`).
+const JULIA_ANIM_INTERVAL: Duration = Duration::from_millis(33);
+/// Maximum number of viewport snapshots retained in the per-window Undo/Redo stacks.
+const MAX_HISTORY_LEN: usize = 64;
+/// Minimum configurable iteration budget in the interactive explorer.
+const MIN_ITER_LIMIT: usize = 100;
+/// Maximum configurable iteration budget in the interactive explorer.
+const MAX_ITER_LIMIT: usize = 100_000;
 
 /// Returns the initial `(width, height)` in pixels for the fractal canvas area.
 fn initial_fractal_dimensions() -> (usize, usize) {
@@ -93,6 +101,9 @@ Key Commands:
 - D: Save MandelbrotPoints binary data file
 - h: Toggle histogram equalization
 - n: Next coloring algorithm
+- [ / ]: Halve / double max iterations
+- Backspace / Ctrl+z: Undo viewport change
+- Ctrl+y / Ctrl+Shift+z: Redo viewport change
 - j / J: Toggle Julia set animation
 - t: Toggle telemetry & controls sidebar
 
@@ -103,15 +114,15 @@ Mouse Commands:
 "
 )]
 struct Cli {
-    /// Reload world coordinates from world file
+    /// Reload world coordinates / scene from disk
     #[arg(long, short = 'r', action = ArgAction::SetTrue)]
     reload: bool,
 
-    /// Directory to store pictures, world coordinates, and data files
+    /// Directory to store pictures, world coordinates, scene.toml, and data files
     #[arg(long, short = 'd', default_value_t = String::from("./"))]
     directory: String,
 
-    /// File name of the world coordinates
+    /// File name of the world coordinates (or a .toml scene file)
     #[arg(long, short = 'c', default_value_t = String::from(COORD_FILE))]
     world_file: String,
 
@@ -122,6 +133,14 @@ struct Cli {
     /// Zoom factor per zoom step
     #[arg(long, short = 'z', default_value_t = ZOOM_FACTOR)]
     zoom_factor: f32,
+
+    /// Override maximum escape-time iteration count
+    #[arg(long)]
+    max_iter: Option<usize>,
+
+    /// Automatically scale max iterations with zoom depth
+    #[arg(long, action = ArgAction::SetTrue)]
+    auto_max_iter: bool,
 
     /// Render a Julia set instead of a Mandelbrot set
     #[arg(long)]
@@ -184,8 +203,10 @@ enum Message {
     Image(window::Id, ImageEvent),
     /// Global keyboard shortcut pressed.
     KeyPressed(Key, Modifiers),
-    /// Off-thread Rayon calculation completed.
+    /// Off-thread Rayon calculation completed (preview or full resolution).
     FrameReady(window::Id, Arc<RgbaRenderOutput>),
+    /// Off-thread Rayon calculation aborted early due to cooperative cancellation.
+    FrameCancelled(window::Id, u64),
     /// Debounce timer tick for pending viewport resizes.
     ResizeDebounceTick,
     /// Periodic tick advancing active Julia animations.
@@ -197,6 +218,10 @@ enum Message {
     /// Sidebar UI actions scoped to a specific window.
     SelectColoring(window::Id, ColoringOption),
     ToggleHistogram(window::Id, bool),
+    SetMaxIter(window::Id, usize),
+    AdjustMaxIterFactor(window::Id, f64),
+    AdjustMaxIterDelta(window::Id, isize),
+    ToggleAutoMaxIter(window::Id, bool),
     ToggleHistogramPlot(window::Id, bool),
     ToggleHistogramLogY(window::Id, bool),
     Toggle3DSurface(window::Id, bool),
@@ -204,16 +229,31 @@ enum Message {
     ToggleSidebar(window::Id),
     ToggleJuliaAnim(window::Id, bool),
     ToggleJuliaSaveAnim(window::Id, bool),
+    AdjustJuliaRadiusFactor(window::Id, f64),
+    SetJuliaRadius(window::Id, f64),
+    AdjustJuliaStepFactor(window::Id, f64),
+    SetJuliaStep(window::Id, f64),
     Rotate(window::Id, f64),
     ResetRotation(window::Id),
     ZoomCenter(window::Id, f32),
     Pan(window::Id, PanDir),
+    UndoView(window::Id),
+    RedoView(window::Id),
     ResetWorld(window::Id),
     ResetFullWorld(window::Id),
     RebuildAspect(window::Id),
     SaveImageAndWorld(window::Id),
     SavePointsData(window::Id),
     LoadPointsData(window::Id),
+}
+
+/// Snapshot of a window's navigable complex-plane state for Undo/Redo history.
+#[derive(Clone, Debug, PartialEq)]
+struct ViewSnapshot {
+    world: WrldRect,
+    angle: f64,
+    max_iter: usize,
+    auto_max_iter: bool,
 }
 
 /// Supported `cartesius` export actions triggered from the sidebar.
@@ -250,10 +290,16 @@ struct WindowState {
     state: AppState,
     initial_world: WrldRect,
     initial_angle: f64,
+    initial_max_iter: usize,
+    initial_auto_max_iter: bool,
     grid: MultiChart,
     render_generation: u64,
     is_computing: bool,
     pending_recompute: bool,
+    active_cancel: Option<Arc<AtomicBool>>,
+    active_precision: ComputePrecision,
+    history_back: Vec<ViewSnapshot>,
+    history_forward: Vec<ViewSnapshot>,
     last_cursor_pixel: Option<(i32, i32)>,
     last_cursor_complex: Option<(String, String)>,
     pending_resize: Option<(usize, usize)>,
@@ -288,15 +334,29 @@ impl WindowState {
 
         let initial_world = state.world.clone();
         let initial_angle = state.angle;
+        let initial_max_iter = state.max_iter;
+        let initial_auto_max_iter = state.auto_max_iter;
+        let active_precision = select_compute_precision(
+            &state.world,
+            state.resized_window,
+            state.is_julia,
+            &state.julia_c,
+        );
 
         Self {
             state,
             initial_world,
             initial_angle,
+            initial_max_iter,
+            initial_auto_max_iter,
             grid,
             render_generation: 0,
             is_computing: false,
             pending_recompute: false,
+            active_cancel: None,
+            active_precision,
+            history_back: Vec::new(),
+            history_forward: Vec::new(),
             last_cursor_pixel: None,
             last_cursor_complex: None,
             pending_resize: None,
@@ -307,6 +367,84 @@ impl WindowState {
             show_3d_surface: false,
             status: "Rendering initial frame...".to_owned(),
             zoom_factor,
+        }
+    }
+
+    /// Captures the current navigable viewport state for Undo/Redo history.
+    fn current_snapshot(&self) -> ViewSnapshot {
+        ViewSnapshot {
+            world: self.state.world.clone(),
+            angle: self.state.angle,
+            max_iter: self.state.max_iter,
+            auto_max_iter: self.state.auto_max_iter,
+        }
+    }
+
+    /// Pushes the current viewport onto the Undo stack before applying a navigation change.
+    fn push_history(&mut self) {
+        let snap = self.current_snapshot();
+        if self.history_back.last() != Some(&snap) {
+            if self.history_back.len() >= MAX_HISTORY_LEN {
+                self.history_back.remove(0);
+            }
+            self.history_back.push(snap);
+        }
+        self.history_forward.clear();
+    }
+
+    /// Restores the previous viewport from the Undo stack, returning `true` if restored.
+    fn undo_view(&mut self) -> bool {
+        let Some(prev) = self.history_back.pop() else {
+            return false;
+        };
+        let curr = self.current_snapshot();
+        if self.history_forward.len() >= MAX_HISTORY_LEN {
+            self.history_forward.remove(0);
+        }
+        self.history_forward.push(curr);
+        self.apply_snapshot(prev);
+        true
+    }
+
+    /// Restores the next viewport from the Redo stack, returning `true` if restored.
+    fn redo_view(&mut self) -> bool {
+        let Some(next) = self.history_forward.pop() else {
+            return false;
+        };
+        let curr = self.current_snapshot();
+        if self.history_back.len() >= MAX_HISTORY_LEN {
+            self.history_back.remove(0);
+        }
+        self.history_back.push(curr);
+        self.apply_snapshot(next);
+        true
+    }
+
+    fn apply_snapshot(&mut self, snap: ViewSnapshot) {
+        self.state.world = snap.world;
+        self.state.angle = snap.angle;
+        self.state.max_iter = snap.max_iter;
+        self.state.auto_max_iter = snap.auto_max_iter;
+    }
+
+    /// Ensures MPFR bit precision and optional auto-scaled `max_iter` match the current zoom depth.
+    fn sync_dynamic_parameters(&mut self) {
+        let _ = ensure_world_precision(&mut self.state.world, self.state.resized_window);
+        if self.state.auto_max_iter {
+            self.state.max_iter = auto_max_iter_for_world(&self.state.world);
+        }
+        self.active_precision = select_compute_precision(
+            &self.state.world,
+            self.state.resized_window,
+            self.state.is_julia,
+            &self.state.julia_c,
+        );
+    }
+
+    /// Signals cooperative cancellation to any in-flight Rayon compute task for this window.
+    fn cancel_inflight_render(&self) {
+        if let Some(flag) = &self.active_cancel {
+            flag.store(true, Ordering::Relaxed);
         }
     }
 
@@ -331,9 +469,10 @@ impl WindowState {
         let mut items = vec![GridItem::Image(base_img.clone())];
 
         if self.show_histogram_plot {
-            items.push(GridItem::Chart(build_iteration_histogram_chart(
+            items.push(GridItem::Chart(build_iteration_histogram_chart_with_max_iter(
                 &self.state.mandelbrot_points,
                 self.histogram_log_y,
+                self.state.max_iter,
             )));
         }
 
@@ -375,8 +514,11 @@ impl WindowState {
 
         let mut next_idx = 1usize;
         if self.show_histogram_plot {
-            let new_hist =
-                build_iteration_histogram_chart(&self.state.mandelbrot_points, self.histogram_log_y);
+            let new_hist = build_iteration_histogram_chart_with_max_iter(
+                &self.state.mandelbrot_points,
+                self.histogram_log_y,
+                self.state.max_iter,
+            );
             if self.grid.update_chart(next_idx, |chart| *chart = new_hist).is_err() {
                 self.rebuild_grid_tiles();
                 return;
@@ -427,9 +569,10 @@ impl WindowState {
 
         let mut items = vec![GridItem::Image(base_img.clone())];
         if self.show_histogram_plot {
-            items.push(GridItem::Chart(build_iteration_histogram_chart(
+            items.push(GridItem::Chart(build_iteration_histogram_chart_with_max_iter(
                 &self.state.mandelbrot_points,
                 self.histogram_log_y,
+                self.state.max_iter,
             )));
         }
         if self.show_3d_surface {
@@ -502,7 +645,8 @@ impl WindowState {
     }
 
     /// Builds a [`RenderRequest`] for the current state and advances `render_generation`.
-    fn next_render_request(&mut self) -> RenderRequest {
+    fn next_render_request(&mut self, is_preview: bool) -> RenderRequest {
+        self.sync_dynamic_parameters();
         self.render_generation = self.render_generation.saturating_add(1);
         RenderRequest {
             generation: self.render_generation,
@@ -513,6 +657,8 @@ impl WindowState {
             julia_c: self.state.julia_c.clone(),
             coloring: self.state.coloring,
             use_histogram: self.state.use_histogram,
+            max_iter: self.state.max_iter,
+            is_preview,
         }
     }
 
@@ -523,11 +669,12 @@ impl WindowState {
         }
         let w = self.state.resized_window.pnt2.x as u32;
         let h = self.state.resized_window.pnt2.y as u32;
-        let (rgba, color_name) = recolor_rgba(
+        let (rgba, color_name) = recolor_rgba_with_max_iter(
             &self.state.mandelbrot_points,
             &self.state.resized_window,
             self.state.coloring,
             self.state.use_histogram,
+            self.state.max_iter,
         );
         if let Err(err) = self
             .grid
@@ -581,14 +728,35 @@ impl FractalDaemon {
         Task::batch([open_task.map(Message::WindowOpened), render_task])
     }
 
-    /// Schedules an off-thread Rayon computation for window `id` (coalescing concurrent requests).
+    /// Schedules an off-thread Rayon computation for window `id`, cancelling any stale in-flight
+    /// job cooperatively and running a fast `1/4`-resolution preview pass first on heavy renders.
     fn schedule_render(&mut self, id: window::Id) -> Task<Message> {
         let Some(win) = self.windows.get_mut(&id) else {
             return Task::none();
         };
 
+        win.sync_dynamic_parameters();
+        let use_preview = !win.state.animate_julia
+            && should_use_progressive_preview(
+                win.state.resized_window,
+                &win.state.world,
+                win.state.is_julia,
+                &win.state.julia_c,
+                win.state.max_iter,
+            );
+        self.schedule_render_pass(id, use_preview)
+    }
+
+    /// Launches either a preview (`is_preview = true`) or full-resolution (`is_preview = false`)
+    /// off-thread Rayon render pass with cooperative cancellation.
+    fn schedule_render_pass(&mut self, id: window::Id, is_preview: bool) -> Task<Message> {
+        let Some(win) = self.windows.get_mut(&id) else {
+            return Task::none();
+        };
+
         if win.is_computing {
-            // Coalesce rapid updates: run one fresh render right after the in-flight job finishes.
+            // Cancel the stale in-flight worker immediately and schedule one fresh pass once it exits.
+            win.cancel_inflight_render();
             win.pending_recompute = true;
             win.render_generation = win.render_generation.saturating_add(1);
             return Task::none();
@@ -596,22 +764,35 @@ impl FractalDaemon {
 
         win.is_computing = true;
         win.pending_recompute = false;
-        win.status = "Computing...".to_owned();
-        let req = win.next_render_request();
+        let cancel = Arc::new(AtomicBool::new(false));
+        win.active_cancel = Some(Arc::clone(&cancel));
+        let req = win.next_render_request(is_preview);
+        let generation = req.generation;
+        win.status = if is_preview {
+            format!("Previewing ({})...", win.active_precision)
+        } else {
+            format!("Computing ({}, {} it)...", win.active_precision, req.max_iter)
+        };
 
         Task::perform(
             async move {
-                match tokio::task::spawn_blocking(move || compute_fractal_rgba(req)).await {
-                    Ok(output) => Some(Arc::new(output)),
+                match tokio::task::spawn_blocking(move || {
+                    compute_fractal_rgba_cancellable(req, Some(cancel.as_ref()))
+                })
+                .await
+                {
+                    Ok(Some(output)) => Ok(Some(Arc::new(output))),
+                    Ok(None) => Ok(None),
                     Err(err) => {
                         tracing::error!(?err, "fractal compute worker panicked or was cancelled");
-                        None
+                        Err("Compute worker aborted".to_owned())
                     }
                 }
             },
-            move |opt| match opt {
-                Some(output) => Message::FrameReady(id, output),
-                None => Message::SaveCompleted(id, Err("Compute worker aborted".to_owned())),
+            move |res| match res {
+                Ok(Some(output)) => Message::FrameReady(id, output),
+                Ok(None) => Message::FrameCancelled(id, generation),
+                Err(msg) => Message::SaveCompleted(id, Err(msg)),
             },
         )
     }
@@ -641,7 +822,9 @@ impl FractalDaemon {
                     Task::none()
                 }
                 window::Event::Closed => {
-                    self.windows.remove(&id);
+                    if let Some(win) = self.windows.remove(&id) {
+                        win.cancel_inflight_render();
+                    }
                     if self.focused_window == Some(id) {
                         self.focused_window = self.windows.keys().next().copied();
                     }
@@ -662,6 +845,19 @@ impl FractalDaemon {
                 self.handle_key_pressed(id, key, modifiers)
             }
             Message::FrameReady(id, output) => self.handle_frame_ready(id, output),
+            Message::FrameCancelled(id, _gen) => {
+                let Some(win) = self.windows.get_mut(&id) else {
+                    return Task::none();
+                };
+                win.is_computing = false;
+                win.active_cancel = None;
+                win.state.julia_anim_pending = false;
+                if win.pending_recompute {
+                    self.schedule_render(id)
+                } else {
+                    Task::none()
+                }
+            }
             Message::ResizeDebounceTick => {
                 let now = Instant::now();
                 let ready_ids: Vec<window::Id> = self
@@ -783,6 +979,51 @@ impl FractalDaemon {
                 }
                 Task::none()
             }
+            Message::SetMaxIter(id, max_iter) => {
+                if let Some(win) = self.windows.get_mut(&id) {
+                    let clamped = max_iter.clamp(MIN_ITER_LIMIT, MAX_ITER_LIMIT);
+                    if win.state.max_iter != clamped || win.state.auto_max_iter {
+                        win.push_history();
+                        win.state.auto_max_iter = false;
+                        win.state.max_iter = clamped;
+                    }
+                }
+                self.schedule_render(id)
+            }
+            Message::AdjustMaxIterFactor(id, factor) => {
+                let next = self.windows.get(&id).map(|w| {
+                    let scaled = (w.state.max_iter as f64 * factor).round() as usize;
+                    scaled.clamp(MIN_ITER_LIMIT, MAX_ITER_LIMIT)
+                });
+                if let Some(next_iter) = next {
+                    self.update(Message::SetMaxIter(id, next_iter))
+                } else {
+                    Task::none()
+                }
+            }
+            Message::AdjustMaxIterDelta(id, delta) => {
+                let next = self.windows.get(&id).map(|w| {
+                    w.state
+                        .max_iter
+                        .saturating_add_signed(delta)
+                        .clamp(MIN_ITER_LIMIT, MAX_ITER_LIMIT)
+                });
+                if let Some(next_iter) = next {
+                    self.update(Message::SetMaxIter(id, next_iter))
+                } else {
+                    Task::none()
+                }
+            }
+            Message::ToggleAutoMaxIter(id, enabled) => {
+                if let Some(win) = self.windows.get_mut(&id) {
+                    win.push_history();
+                    win.state.auto_max_iter = enabled;
+                    if enabled {
+                        win.state.max_iter = auto_max_iter_for_world(&win.state.world);
+                    }
+                }
+                self.schedule_render(id)
+            }
             Message::ToggleHistogramPlot(id, enabled) => {
                 if let Some(win) = self.windows.get_mut(&id) {
                     win.show_histogram_plot = enabled;
@@ -826,20 +1067,55 @@ impl FractalDaemon {
                 }
                 Task::none()
             }
+            Message::AdjustJuliaRadiusFactor(id, factor) => {
+                if let Some(win) = self.windows.get_mut(&id) {
+                    let next = (win.state.julia_radius * factor).clamp(1e-5, 2.0);
+                    win.state.julia_radius = next;
+                    win.status = format!("Julia radius: {next:.5}");
+                }
+                Task::none()
+            }
+            Message::SetJuliaRadius(id, radius) => {
+                if let Some(win) = self.windows.get_mut(&id) {
+                    let clamped = radius.clamp(1e-5, 2.0);
+                    win.state.julia_radius = clamped;
+                    win.status = format!("Julia radius: {clamped:.5}");
+                }
+                Task::none()
+            }
+            Message::AdjustJuliaStepFactor(id, factor) => {
+                if let Some(win) = self.windows.get_mut(&id) {
+                    let next = (win.state.julia_angle_step * factor).clamp(0.001, 0.5);
+                    win.state.julia_angle_step = next;
+                    win.status = format!("Julia step: {next:.4} rad");
+                }
+                Task::none()
+            }
+            Message::SetJuliaStep(id, step) => {
+                if let Some(win) = self.windows.get_mut(&id) {
+                    let clamped = step.clamp(0.001, 0.5);
+                    win.state.julia_angle_step = clamped;
+                    win.status = format!("Julia step: {clamped:.4} rad");
+                }
+                Task::none()
+            }
             Message::Rotate(id, delta_deg) => {
                 if let Some(win) = self.windows.get_mut(&id) {
+                    win.push_history();
                     win.state.angle += delta_deg;
                 }
                 self.schedule_render(id)
             }
             Message::ResetRotation(id) => {
                 if let Some(win) = self.windows.get_mut(&id) {
+                    win.push_history();
                     win.state.angle = 0.0;
                 }
                 self.schedule_render(id)
             }
             Message::ZoomCenter(id, factor) => {
                 if let Some(win) = self.windows.get_mut(&id) {
+                    win.push_history();
                     let cx = (win.state.resized_window.pnt2.x / 2) as i32;
                     let cy = (win.state.resized_window.pnt2.y / 2) as i32;
                     zoom_world(
@@ -855,23 +1131,53 @@ impl FractalDaemon {
             }
             Message::Pan(id, dir) => {
                 if let Some(win) = self.windows.get_mut(&id) {
+                    win.push_history();
                     let delta =
                         (win.state.world.pnt2.y.clone() - win.state.world.pnt1.y.clone()) / 50.0;
                     move_world(dir.into(), win.state.angle, &delta, &mut win.state.world);
                 }
                 self.schedule_render(id)
             }
+            Message::UndoView(id) => {
+                let changed = self
+                    .windows
+                    .get_mut(&id)
+                    .is_some_and(WindowState::undo_view);
+                if changed {
+                    self.schedule_render(id)
+                } else {
+                    Task::none()
+                }
+            }
+            Message::RedoView(id) => {
+                let changed = self
+                    .windows
+                    .get_mut(&id)
+                    .is_some_and(WindowState::redo_view);
+                if changed {
+                    self.schedule_render(id)
+                } else {
+                    Task::none()
+                }
+            }
             Message::ResetWorld(id) => {
                 if let Some(win) = self.windows.get_mut(&id) {
+                    win.push_history();
                     win.state.world = win.initial_world.clone();
                     win.state.angle = win.initial_angle;
+                    win.state.max_iter = win.initial_max_iter;
+                    win.state.auto_max_iter = win.initial_auto_max_iter;
                 }
                 self.schedule_render(id)
             }
             Message::ResetFullWorld(id) => {
                 if let Some(win) = self.windows.get_mut(&id) {
+                    win.push_history();
                     win.state.angle = 0.0;
                     win.state.world.reset_world();
+                    if win.state.auto_max_iter {
+                        win.state.max_iter = auto_max_iter_for_world(&win.state.world);
+                    }
                 }
                 self.schedule_render(id)
             }
@@ -902,6 +1208,7 @@ impl FractalDaemon {
                     let (min_x, max_x) = if w1_x <= w2_x { (w1_x, w2_x) } else { (w2_x, w1_x) };
                     let (min_y, max_y) = if w1_y <= w2_y { (w1_y, w2_y) } else { (w2_y, w1_y) };
                     if min_x != max_x && min_y != max_y {
+                        win.push_history();
                         win.state.world.pnt1.x = min_x;
                         win.state.world.pnt2.x = max_x;
                         win.state.world.pnt1.y = min_y;
@@ -910,6 +1217,7 @@ impl FractalDaemon {
                     }
                 } else {
                     // Rotated viewport: center on selected midpoint and scale span proportionally.
+                    win.push_history();
                     let prec = win.state.world.pnt1.x.prec();
                     let mid_x = Float::with_val(prec, (&w1_x + &w2_x).complete(prec) / 2.0);
                     let mid_y = Float::with_val(prec, (&w1_y + &w2_y).complete(prec) / 2.0);
@@ -945,6 +1253,7 @@ impl FractalDaemon {
                     return Task::none();
                 }
                 if let Some(win) = self.windows.get_mut(&id) {
+                    win.push_history();
                     let fine = if modifiers.control() { 0.7 } else { 1.0 };
                     let step = (win.zoom_factor * fine).max(1.05);
                     let factor = if delta_y > 0.0 { step } else { 1.0 / step };
@@ -984,6 +1293,8 @@ impl FractalDaemon {
                 julia_state.julia_center = (cr_f64, ci_f64);
                 julia_state.coloring = win.state.coloring;
                 julia_state.use_histogram = win.state.use_histogram;
+                julia_state.max_iter = win.state.max_iter;
+                julia_state.auto_max_iter = win.state.auto_max_iter;
 
                 tracing::info!(cr = cr_f64, ci = ci_f64, "opening native Julia window");
                 self.open_explorer_window(julia_state, initial_window_size())
@@ -1022,7 +1333,8 @@ impl FractalDaemon {
         }
     }
 
-    /// Handles a completed off-thread render result, discarding stale generations.
+    /// Handles a completed off-thread render result, discarding stale generations and
+    /// chaining a full-resolution refinement pass after a progressive preview completes.
     fn handle_frame_ready(
         &mut self,
         id: window::Id,
@@ -1034,54 +1346,84 @@ impl FractalDaemon {
         };
 
         win.is_computing = false;
+        win.active_cancel = None;
         win.state.julia_anim_pending = false;
+        let mut refine_full_pass = false;
 
         // Upload the rendered RGBA8 buffer with zero-copy `Bytes` when still current (or no newer image yet).
         if output.generation == win.render_generation || win.state.mandelbrot_points.is_empty() {
             let w = output.window.pnt2.x as u32;
             let h = output.window.pnt2.y as u32;
-            win.state.resized_window = output.window;
-            win.state.mandelbrot_points = output.points.clone();
-
+            win.active_precision = output.precision;
             let rgba_bytes = Bytes::from(output.rgba_buffer.clone());
-            if let Err(err) = win.grid.replace_image_rgba_data(0, w, h, rgba_bytes) {
-                tracing::warn!(?err, "failed to replace RGBA8 image tile");
-                win.status = format!("Display error: {err}");
-            } else {
-                win.sync_analytics_tiles();
-                win.status = format!("Ready ({w}x{}, {})", h, output.color_name);
-            }
 
-            // Optional Julia animation frame export (off-thread via spawn_blocking).
-            if win.state.julia_save_anim && win.state.is_julia && win.state.animate_julia {
-                if win.state.julia_anim_angle < 2.0 * std::f64::consts::PI {
-                    let filename = format!("{}/frame_{:04}.png", self.args.directory, win.state.frame_idx);
-                    let rgb = win
-                        .grid
-                        .image(0)
-                        .map(|img| img.to_rgb_bytes().into_owned())
-                        .unwrap_or_default();
-                    win.state.frame_idx += 1;
-                    tasks.push(Task::perform(
-                        async move {
-                            tokio::task::spawn_blocking(move || {
-                                image::save_buffer(&filename, &rgb, w, h, image::ColorType::Rgb8)
+            if output.is_preview {
+                if let Err(err) = win.grid.replace_image_rgba_data(0, w, h, rgba_bytes) {
+                    tracing::warn!(?err, "failed to replace preview RGBA8 image tile");
+                } else {
+                    win.status = format!(
+                        "Preview ({}, {} it) — refining...",
+                        output.precision, output.max_iter
+                    );
+                }
+                if !win.pending_recompute {
+                    refine_full_pass = true;
+                }
+            } else {
+                win.state.resized_window = output.window;
+                win.state.mandelbrot_points = output.points.clone();
+
+                if let Err(err) = win.grid.replace_image_rgba_data(0, w, h, rgba_bytes) {
+                    tracing::warn!(?err, "failed to replace RGBA8 image tile");
+                    win.status = format!("Display error: {err}");
+                } else {
+                    win.sync_analytics_tiles();
+                    win.status = format!(
+                        "Ready ({w}x{h}, {}, {} it, {})",
+                        output.color_name, output.max_iter, output.precision
+                    );
+                }
+
+                // Optional Julia animation frame export (off-thread via spawn_blocking).
+                if win.state.julia_save_anim && win.state.is_julia && win.state.animate_julia {
+                    if win.state.julia_anim_angle < 2.0 * std::f64::consts::PI {
+                        let filename =
+                            format!("{}/frame_{:04}.png", self.args.directory, win.state.frame_idx);
+                        let rgb = win
+                            .grid
+                            .image(0)
+                            .map(|img| img.to_rgb_bytes().into_owned())
+                            .unwrap_or_default();
+                        win.state.frame_idx += 1;
+                        tasks.push(Task::perform(
+                            async move {
+                                tokio::task::spawn_blocking(move || {
+                                    image::save_buffer(
+                                        &filename,
+                                        &rgb,
+                                        w,
+                                        h,
+                                        image::ColorType::Rgb8,
+                                    )
                                     .map(|()| format!("Saved {filename}"))
                                     .map_err(|e| e.to_string())
-                            })
-                            .await
-                            .unwrap_or_else(|e| Err(e.to_string()))
-                        },
-                        move |res| Message::SaveCompleted(id, res),
-                    ));
-                } else {
-                    win.state.julia_save_anim = false;
+                                })
+                                .await
+                                .unwrap_or_else(|e| Err(e.to_string()))
+                            },
+                            move |res| Message::SaveCompleted(id, res),
+                        ));
+                    } else {
+                        win.state.julia_save_anim = false;
+                    }
                 }
             }
         }
 
         if win.pending_recompute {
             tasks.push(self.schedule_render(id));
+        } else if refine_full_pass {
+            tasks.push(self.schedule_render_pass(id, false));
         }
 
         Task::batch(tasks)
@@ -1096,6 +1438,7 @@ impl FractalDaemon {
     ) -> Task<Message> {
         match key {
             Key::Named(keyboard::key::Named::Escape) => window::close(id),
+            Key::Named(keyboard::key::Named::Backspace) => self.update(Message::UndoView(id)),
             Key::Named(keyboard::key::Named::ArrowUp) => self.update(Message::Pan(id, PanDir::Up)),
             Key::Named(keyboard::key::Named::ArrowDown) => {
                 self.update(Message::Pan(id, PanDir::Down))
@@ -1107,6 +1450,13 @@ impl FractalDaemon {
                 self.update(Message::Pan(id, PanDir::Right))
             }
             Key::Character(ref ch) => match ch.as_str() {
+                "z" | "Z" if modifiers.control() && modifiers.shift() => {
+                    self.update(Message::RedoView(id))
+                }
+                "z" | "Z" if modifiers.control() => self.update(Message::UndoView(id)),
+                "y" | "Y" if modifiers.control() => self.update(Message::RedoView(id)),
+                "[" => self.update(Message::AdjustMaxIterFactor(id, 0.5)),
+                "]" => self.update(Message::AdjustMaxIterFactor(id, 2.0)),
                 "l" | "L" => self.resize_window_by_factor(id, WIN_RESIZE_FACTOR),
                 "s" | "S" => self.resize_window_by_factor(id, 1.0 / WIN_RESIZE_FACTOR),
                 "a" | "A" => self.rebuild_aspect_ratio(id),
@@ -1162,6 +1512,7 @@ impl FractalDaemon {
         zoom_in: bool,
     ) -> Task<Message> {
         if let Some(win) = self.windows.get_mut(&id) {
+            win.push_history();
             let (px, py) = win.last_cursor_pixel.unwrap_or((
                 (win.state.resized_window.pnt2.x / 2) as i32,
                 (win.state.resized_window.pnt2.y / 2) as i32,
@@ -1203,7 +1554,7 @@ impl FractalDaemon {
         window::resize(id, Size::new(img_w + sidebar, img_h))
     }
 
-    /// Saves the current fractal PNG and `world_coord.txt` off-thread.
+    /// Saves the current fractal PNG, legacy `world_coord.txt`, and full `scene.toml` off-thread.
     fn spawn_save_image_and_world(&mut self, id: window::Id) -> Task<Message> {
         let Some(win) = self.windows.get_mut(&id) else {
             return Task::none();
@@ -1217,12 +1568,17 @@ impl FractalDaemon {
         let rgb = img.to_rgb_bytes().into_owned();
         let dir = self.args.directory.clone();
         let world_file = self.args.world_file.clone();
-        let x1 = win.state.world.pnt1.x.to_string();
-        let y1 = win.state.world.pnt1.y.to_string();
-        let x2 = win.state.world.pnt2.x.to_string();
-        let y2 = win.state.world.pnt2.y.to_string();
-        let angle = win.state.angle;
-        win.status = "Saving PNG & world coordinates...".to_owned();
+        let scene = FractalScene::from_world(
+            &win.state.world,
+            win.state.angle,
+            win.state.max_iter,
+            win.state.auto_max_iter,
+            win.state.coloring,
+            win.state.use_histogram,
+            win.state.is_julia,
+            &win.state.julia_c,
+        );
+        win.status = "Saving PNG, world_coord & scene.toml...".to_owned();
 
         Task::perform(
             async move {
@@ -1233,13 +1589,14 @@ impl FractalDaemon {
                         .map_err(|e| e.to_string())?;
 
                     let coord_path = format!("{dir}/{world_file}");
-                    let mut file = File::create(&coord_path).map_err(|e| e.to_string())?;
-                    writeln!(file, "{x1}").map_err(|e| e.to_string())?;
-                    writeln!(file, "{y1}").map_err(|e| e.to_string())?;
-                    writeln!(file, "{x2}").map_err(|e| e.to_string())?;
-                    writeln!(file, "{y2}").map_err(|e| e.to_string())?;
-                    writeln!(file, "{angle}").map_err(|e| e.to_string())?;
-                    Ok(format!("Saved {png_path} & {coord_path}"))
+                    scene
+                        .save_world_coord(&coord_path)
+                        .map_err(|e| e.to_string())?;
+
+                    let scene_path = format!("{dir}/{SCENE_FILE}");
+                    scene.save_toml(&scene_path).map_err(|e| e.to_string())?;
+
+                    Ok(format!("Saved {png_path} & {scene_path}"))
                 })
                 .await
                 .unwrap_or_else(|e| Err(e.to_string()))
@@ -1438,6 +1795,15 @@ impl FractalDaemon {
 
         let mut telemetry = Column::new()
             .spacing(4)
+            .push(telemetry_line("Engine", win.active_precision.to_string()))
+            .push(telemetry_line(
+                "Max Iter",
+                if win.state.auto_max_iter {
+                    format!("{} (auto)", win.state.max_iter)
+                } else {
+                    win.state.max_iter.to_string()
+                },
+            ))
             .push(telemetry_line("Angle", format!("{:.2}°", win.state.angle)))
             .push(telemetry_line("X Min", truncate_coord(&win.state.world.pnt1.x)))
             .push(telemetry_line("X Max", truncate_coord(&win.state.world.pnt2.x)))
@@ -1481,6 +1847,46 @@ impl FractalDaemon {
         let hist_toggle = checkbox(win.state.use_histogram)
             .label("Histogram Equalization (h)")
             .on_toggle(move |v| Message::ToggleHistogram(id, v));
+
+        let iter_row = Row::new()
+            .spacing(6)
+            .push(
+                button(text("÷2").size(12))
+                    .on_press(Message::AdjustMaxIterFactor(id, 0.5)),
+            )
+            .push(
+                button(text("-500").size(12))
+                    .on_press(Message::AdjustMaxIterDelta(id, -500)),
+            )
+            .push(
+                button(text("+500").size(12))
+                    .on_press(Message::AdjustMaxIterDelta(id, 500)),
+            )
+            .push(
+                button(text("×2").size(12))
+                    .on_press(Message::AdjustMaxIterFactor(id, 2.0)),
+            )
+            .push(
+                button(text("1k").size(12))
+                    .on_press(Message::SetMaxIter(id, MAX_DIVERGENCE_ITER)),
+            );
+
+        let auto_iter_toggle = checkbox(win.state.auto_max_iter)
+            .label("Auto Max Iter (by zoom depth)")
+            .on_toggle(move |v| Message::ToggleAutoMaxIter(id, v));
+
+        let history_row = {
+            let mut back_btn = button(text(format!("← Back ({})", win.history_back.len())).size(12));
+            if !win.history_back.is_empty() {
+                back_btn = back_btn.on_press(Message::UndoView(id));
+            }
+            let mut fwd_btn =
+                button(text(format!("Fwd ({}) →", win.history_forward.len())).size(12));
+            if !win.history_forward.is_empty() {
+                fwd_btn = fwd_btn.on_press(Message::RedoView(id));
+            }
+            Row::new().spacing(6).push(back_btn).push(fwd_btn)
+        };
 
         let zoom_row = Row::new()
             .spacing(6)
@@ -1575,15 +1981,64 @@ impl FractalDaemon {
             .push(coloring_picker)
             .push(hist_toggle)
             .push(rule::horizontal(1))
+            .push(text("Iterations").size(13).color(Color::from_rgb8(140, 175, 230)))
+            .push(iter_row)
+            .push(auto_iter_toggle)
+            .push(rule::horizontal(1))
             .push(text("Cartesius Views").size(13).color(Color::from_rgb8(140, 175, 230)))
             .push(cartesius_views)
             .push(rule::horizontal(1))
             .push(text("Navigation").size(13).color(Color::from_rgb8(140, 175, 230)))
+            .push(history_row)
             .push(zoom_row)
             .push(rot_row)
             .push(pan_row);
 
         if win.state.is_julia {
+            let radius_row = Row::new()
+                .spacing(6)
+                .align_y(Alignment::Center)
+                .push(
+                    text(format!("r = {:.4}", win.state.julia_radius))
+                        .size(12)
+                        .color(Color::from_rgb8(210, 218, 232))
+                        .width(Length::Fixed(86.0)),
+                )
+                .push(
+                    button(text("÷2").size(12))
+                        .on_press(Message::AdjustJuliaRadiusFactor(id, 0.5)),
+                )
+                .push(
+                    button(text("×2").size(12))
+                        .on_press(Message::AdjustJuliaRadiusFactor(id, 2.0)),
+                )
+                .push(
+                    button(text("0.05").size(12))
+                        .on_press(Message::SetJuliaRadius(id, 0.05)),
+                );
+
+            let step_row = Row::new()
+                .spacing(6)
+                .align_y(Alignment::Center)
+                .push(
+                    text(format!("Δθ = {:.3}", win.state.julia_angle_step))
+                        .size(12)
+                        .color(Color::from_rgb8(210, 218, 232))
+                        .width(Length::Fixed(86.0)),
+                )
+                .push(
+                    button(text("÷2").size(12))
+                        .on_press(Message::AdjustJuliaStepFactor(id, 0.5)),
+                )
+                .push(
+                    button(text("×2").size(12))
+                        .on_press(Message::AdjustJuliaStepFactor(id, 2.0)),
+                )
+                .push(
+                    button(text("0.025").size(12))
+                        .on_press(Message::SetJuliaStep(id, 0.025)),
+                );
+
             content = content
                 .push(rule::horizontal(1))
                 .push(text("Julia Animation").size(13).color(Color::from_rgb8(140, 175, 230)))
@@ -1592,6 +2047,8 @@ impl FractalDaemon {
                         .label("Animate Julia Orbit (J)")
                         .on_toggle(move |v| Message::ToggleJuliaAnim(id, v)),
                 )
+                .push(radius_row)
+                .push(step_row)
                 .push(
                     checkbox(win.state.julia_save_anim)
                         .label("Save Animation PNGs")
@@ -1608,7 +2065,7 @@ impl FractalDaemon {
             .push(rule::horizontal(1))
             .push(
                 text(
-                    "Drag: box-zoom · Wheel: zoom · Right-click: Julia window · t: toggle sidebar",
+                    "Drag: box-zoom · Wheel: zoom · Right-click: Julia · Backspace: undo · [ / ]: iter",
                 )
                 .size(11)
                 .color(Color::from_rgb8(145, 152, 168)),
@@ -1701,7 +2158,8 @@ fn truncate_str(s: &str, max_chars: usize) -> String {
     }
 }
 
-/// Constructs the initial [`AppState`] from parsed CLI arguments (including optional `--reload`).
+/// Constructs the initial [`AppState`] from parsed CLI arguments (including optional
+/// `scene.toml` / `world_coord.txt` auto-loading).
 fn build_initial_app_state(args: &Cli) -> AppState {
     let mut state = AppState {
         angle: 0.0,
@@ -1711,6 +2169,11 @@ fn build_initial_app_state(args: &Cli) -> AppState {
             Float::with_val(PRECISION, Y_MIN_WORLD),
             Float::with_val(PRECISION, Y_MAX_WORLD),
         ),
+        max_iter: args
+            .max_iter
+            .unwrap_or(MAX_DIVERGENCE_ITER)
+            .clamp(MIN_ITER_LIMIT, MAX_ITER_LIMIT),
+        auto_max_iter: args.auto_max_iter,
         redraw: true,
         dont_resize: false,
         use_histogram: false,
@@ -1740,52 +2203,61 @@ fn build_initial_app_state(args: &Cli) -> AppState {
         frame_idx: 0,
     };
 
-    let path = format!("{}/{}", args.directory, args.world_file);
     let custom_location = args.directory != "./" || args.world_file != COORD_FILE;
     let should_load = args.reload
-        || (!args.is_julia && custom_location && std::path::Path::new(&path).is_file());
+        || (!args.is_julia && custom_location && scene_or_world_exists(&args.directory, &args.world_file));
 
     if should_load {
-        match load_world_file(&path) {
-            Ok((world, angle)) => {
-                tracing::info!(path = %path, angle, "loaded world coordinates");
-                state.world = world;
-                state.angle = angle;
-            }
+        match load_scene_or_world(&args.directory, &args.world_file) {
+            Ok((scene, loaded_path)) => match scene.to_world_rect() {
+                Ok(world) => {
+                    tracing::info!(
+                        path = %loaded_path,
+                        angle = scene.angle,
+                        max_iter = scene.max_iter,
+                        coloring = scene.coloring,
+                        "loaded fractal scene"
+                    );
+                    state.world = world;
+                    state.angle = scene.angle;
+                    state.coloring = scene.coloring % COLORING_COUNT;
+                    state.use_histogram = scene.use_histogram;
+                    if args.max_iter.is_none() {
+                        state.max_iter = scene.max_iter.clamp(MIN_ITER_LIMIT, MAX_ITER_LIMIT);
+                    }
+                    if !args.auto_max_iter {
+                        state.auto_max_iter = scene.auto_max_iter;
+                    }
+                    if !args.is_julia && scene.is_julia {
+                        state.is_julia = true;
+                        state.julia_c = (scene.julia_cr.clone(), scene.julia_ci.clone());
+                        state.julia_center = (
+                            scene.julia_cr.parse().unwrap_or(0.285),
+                            scene.julia_ci.parse().unwrap_or(0.01),
+                        );
+                    }
+                }
+                Err(err) => {
+                    tracing::warn!(path = %loaded_path, error = %err, "invalid world bounds in scene, using defaults");
+                }
+            },
             Err(err) => {
-                tracing::warn!(path = %path, error = %err, "failed to load world file, using default bounds");
+                tracing::warn!(
+                    dir = %args.directory,
+                    world_file = %args.world_file,
+                    error = %err,
+                    "failed to load scene/world file, using default bounds"
+                );
             }
         }
     }
 
+    if state.auto_max_iter {
+        state.max_iter = auto_max_iter_for_world(&state.world);
+    }
+
     state.mouse_from = WrldPnt::with_val(state.world.pnt1.x.clone(), state.world.pnt1.y.clone());
     state
-}
-
-/// Parses a `world_coord.txt` file containing 4 coordinate lines and an optional rotation angle.
-fn load_world_file(path: &str) -> Result<(WrldRect, f64), String> {
-    let file = File::open(path).map_err(|e| e.to_string())?;
-    let mut lines = BufReader::new(file).lines();
-
-    let next_coord = |lines: &mut std::io::Lines<BufReader<File>>, label: &str| -> Result<Float, String> {
-        let raw = lines
-            .next()
-            .ok_or_else(|| format!("missing {label} line"))?
-            .map_err(|e| e.to_string())?;
-        let parsed = Float::parse(raw).map_err(|_| format!("invalid {label} float"))?;
-        Ok(Float::with_val(PRECISION, parsed))
-    };
-
-    let x1 = next_coord(&mut lines, "x1")?;
-    let y1 = next_coord(&mut lines, "y1")?;
-    let x2 = next_coord(&mut lines, "x2")?;
-    let y2 = next_coord(&mut lines, "y2")?;
-    let angle = match lines.next() {
-        Some(Ok(raw)) => raw.trim().parse::<f64>().unwrap_or(0.0),
-        _ => 0.0,
-    };
-
-    Ok((WrldRect::with_val(x1, x2, y1, y2), angle))
 }
 
 fn main() -> iced::Result {
@@ -1841,5 +2313,35 @@ mod tests {
                 state.world.pnt1.x
             );
         }
+    }
+
+    #[test]
+    fn window_state_undo_and_redo_restore_viewport_history() {
+        let cli = Cli::try_parse_from(["mandelbrot_ui"]).expect("cli parses");
+        let state = build_initial_app_state(&cli);
+        let mut win = WindowState::new(state, 1.5);
+        assert!(!win.undo_view());
+        assert!(!win.redo_view());
+
+        win.push_history();
+        win.state.angle = 30.0;
+        win.state.max_iter = 2500;
+        win.push_history();
+        win.state.angle = 60.0;
+
+        assert!(win.undo_view());
+        assert!((win.state.angle - 30.0).abs() < 1e-12);
+        assert_eq!(win.state.max_iter, 2500);
+
+        assert!(win.undo_view());
+        assert!(win.state.angle.abs() < 1e-12);
+        assert_eq!(win.state.max_iter, MAX_DIVERGENCE_ITER);
+        assert!(!win.undo_view());
+
+        assert!(win.redo_view());
+        assert!((win.state.angle - 30.0).abs() < 1e-12);
+        assert!(win.redo_view());
+        assert!((win.state.angle - 60.0).abs() < 1e-12);
+        assert!(!win.redo_view());
     }
 }

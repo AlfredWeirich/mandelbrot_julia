@@ -8,12 +8,13 @@ An interactive, high-precision **Mandelbrot & Julia set explorer** and headless 
 
 ## Highlights
 
-- **Arbitrary-precision deep zooming** — defaults to 128-bit MPFR floating-point arithmetic (`use_rug`) with zero-allocation per-thread scratchpads, plus compile-time pure-Rust `use_f64` and `use_f32` backends for rapid exploration.
+- **Hybrid arbitrary-precision deep zooming** — defaults to `use_rug` with an automatic native **`f64` fast-path** for shallow views (~20× faster until pixel spacing drops below `1e-13`), seamlessly switching to **dynamically scaled MPFR** (`128` → up to `2048` bits as you zoom deeper) with zero-allocation per-thread scratchpads, plus pure-Rust `use_f64` and `use_f32` feature backends.
 - **Multi-window native GUI (`iced::daemon`)** — right-click any point in the Mandelbrot plane to spawn an independent native Julia set window at that exact complex coordinate `c = Re + i·Im` inside the same process.
-- **Interactive GPU-accelerated `cartesius` viewport** — zero-copy RGBA8 `bytes::Bytes` texture uploads, rotation-aware left-drag box-zoom with a live selection overlay, cursor-centered scroll-wheel zoom, real-time complex cursor readouts, and debounced window resizing.
-- **Non-blocking parallel engine** — Rayon scanline rendering runs off the UI thread via `tokio::task::spawn_blocking` with generation-based stale-frame coalescing, keeping the interface responsive even during deep zooms.
+- **Interactive GPU-accelerated `cartesius` viewport** — zero-copy RGBA8 `bytes::Bytes` texture uploads, rotation-aware left-drag box-zoom with a live selection overlay, cursor-centered scroll-wheel zoom, live complex cursor readouts, viewport **Undo/Redo history** (`Backspace` / `Ctrl+z` / `Ctrl+y`), and debounced window resizing.
+- **Non-blocking parallel engine with cooperative cancellation & progressive preview** — Rayon scanline rendering runs off the UI thread via `tokio::task::spawn_blocking`, immediately cancelling stale in-flight jobs on rapid zoom/pan and displaying a fast `1/4`-resolution preview pass before refining heavy deep-zoom frames.
+- **Dynamic iteration control** — adjust `max_iter` live (`100`–`100,000`) via sidebar buttons, `[` / `]` shortcuts, or enable **Auto Max Iter** to scale the iteration budget automatically with zoom depth.
 - **Built-in `cartesius` analytics & 3D views** — toggle a live **Iteration Distribution Histogram** (linear or logarithmic Y-axis) and an interactive **GPU-textured 3D Fractal Landscape** (`Surface3D::with_texture`, height `z = ln(1 + iter)`) with drag rotation, scroll zoom, and camera persistence across recoloring.
-- **Rich export pipeline** — save lossless PNGs + `world_coord.txt`, binary `MandelbrotPoints` snapshots (zero-dependency little-endian format), full `cartesius` dashboard PNG/SVG exports, **24-frame 3D turntable animated GIFs**, and self-contained interactive **HTML5/SVG browser reports**.
+- **Rich export & scene pipeline** — save lossless PNGs + `world_coord.txt` + full **`scene.toml`** metadata (coloring, histogram, `max_iter`, rotation, Julia `c`), binary `MandelbrotPoints` snapshots (zero-dependency little-endian format), full `cartesius` dashboard PNG/SVG exports, **24-frame 3D turntable animated GIFs**, and self-contained interactive **HTML5/SVG browser reports**.
 - **6 coloring algorithms + histogram equalization** — instant recoloring without recomputing escape-time iterations (`smooth_color`, `simple_color_1..3`, `procedural_color`, `range_color`, plus cumulative histogram equalization).
 - **Julia orbit animations** — animate `c` along a circular orbit around a center point and optionally write numbered PNG frames (`frame_0000.png`, …) for video encoding.
 - **Headless high-resolution renderer (`--bin image`)** — render poster-scale Mandelbrot or Julia images (e.g. 4K or 21000×13440) directly from saved `world_coord.txt` files in PNG or JPEG format.
@@ -87,10 +88,13 @@ cargo run --release -- \
 | `a` | Restore default aspect ratio |
 | `h` | Toggle cumulative histogram equalization (instant recolor) |
 | `n` | Cycle to the next coloring algorithm (instant recolor) |
-| `r` | Reset to the initial view of this window (loaded `world_coord.txt` or default bounds) |
+| `[` / `]` | Halve / double `max_iter` (disables Auto Max Iter) |
+| `Backspace` / `Ctrl+z` | Undo previous viewport / iteration change |
+| `Ctrl+y` / `Ctrl+Shift+z` | Redo viewport / iteration change |
+| `r` | Reset to the initial view of this window (loaded `scene.toml` / `world_coord.txt` or default bounds) |
 | `Ctrl+r` | Reset to the full default Mandelbrot bounds (`angle = 0°`) |
 | `R` (`Shift+r`) | Load saved `MandelbrotPoints` binary data file |
-| `d` | Save `pic_{w}x{h}.png` and `world_coord.txt` |
+| `d` | Save `pic_{w}x{h}.png`, `world_coord.txt`, and `scene.toml` |
 | `D` (`Shift+d`) | Save `MandelbrotPoints` binary file (`data_{w}x{h}`) |
 | `j` / `J` | Toggle Julia orbit animation (in Julia windows) |
 | `t` | Show / hide the telemetry & controls sidebar (also via `Hide (t)` / `Show (t)` button) |
@@ -104,18 +108,23 @@ The collapsible sidebar displays live telemetry (rotation angle, `X/Y` bounds & 
 | **Header** | `Hide (t)` / `Show (t)` | Collapse the sidebar for a full-window fractal view, or restore it via the floating `Show (t)` button in the top-right corner |
 | **Coloring** | Coloring dropdown | Select any of the 6 palettes (`smooth_color`, `simple_color_1..3`, `procedural_color`, `range_color`) with instant recoloring |
 | **Coloring** | `Histogram Equalization (h)` | Toggle cumulative histogram contrast normalization without recomputing iterations |
+| **Iterations** | `÷2` / `-500` / `+500` / `×2` / `1k` | Adjust `max_iter` (`100`–`100,000`) manually and re-render |
+| **Iterations** | `Auto Max Iter (by zoom depth)` | Scale `max_iter` automatically from `1000` up to `50,000` as zoom depth increases |
 | **Cartesius Views** | `Show Iteration Histogram` | Toggle a live interactive 2D escape-time distribution chart next to the fractal |
 | **Cartesius Views** | `Logarithmic Y-Axis` | Switch the iteration histogram between logarithmic and linear Y scaling (shown when the histogram is enabled) |
 | **Cartesius Views** | `Show 3D Textured Surface` | Toggle an interactive GPU-textured 3D height-field landscape (`z = ln(1 + iter)`) draped with the current fractal image |
+| **Navigation** | `← Back (N)` / `Fwd (M) →` | Step backward or forward through the per-window viewport history (`Backspace` / `Ctrl+z` / `Ctrl+y`) |
 | **Navigation** | `Zoom +` / `Zoom −` | Zoom in or out around the viewport center by `--zoom-factor` |
 | **Navigation** | `Reset` | Reset to the initial view of this window (loaded `world_coord.txt` or default bounds) |
 | **Navigation** | `Full` | Reset to the full default Mandelbrot bounds (`angle = 0°`, shortcut `Ctrl+r`) |
 | **Navigation** | `Aspect` | Resize window height to restore the default aspect ratio |
 | **Navigation** | `-10°` / `-1°` / `0°` / `+1°` / `+10°` | Rotate the viewport in coarse (`10°`) or fine (`1°`) steps, or reset rotation to `0°` |
 | **Navigation** | `←` / `↑` / `↓` / `→` | Pan the viewport in the current rotated coordinate frame |
-| **Julia Animation** *(Julia windows only)* | `Animate Julia Orbit (J)` | Start or stop animating the Julia constant `c` along its circular orbit |
+| **Julia Animation** *(Julia windows only)* | `Animate Julia Orbit (J)` | Start or stop animating the Julia constant `c` along its circular orbit (~30 FPS, flicker-free) |
+| **Julia Animation** *(Julia windows only)* | `r = …` (`÷2` / `×2` / `0.05`) | Halve, double, or reset the Julia orbit radius (`1e-5`–`2.0`) live while animating |
+| **Julia Animation** *(Julia windows only)* | `Δθ = …` (`÷2` / `×2` / `0.025`) | Halve, double, or reset the angular step per frame (`0.001`–`0.5` rad) live |
 | **Julia Animation** *(Julia windows only)* | `Save Animation PNGs` | Export each rendered animation frame as `<directory>/frame_0000.png`, … for one full revolution |
-| **Storage & Export** | `Save PNG` | Save `<directory>/pic_<w>x<h>.png` together with `<directory>/world_coord.txt` (off-thread) |
+| **Storage & Export** | `Save PNG` | Save `<directory>/pic_<w>x<h>.png`, legacy `<directory>/world_coord.txt`, and full `<directory>/scene.toml` (off-thread) |
 | **Storage & Export** | `Save Data` | Serialize computed iteration data (`MandelbrotPoints`) to `<directory>/data_<w>x<h>` |
 | **Storage & Export** | `Load` | Load previously saved iteration data from `<directory>/<data-file>` without recomputing |
 | **Storage & Export** | `Grid PNG` / `Grid SVG` | Export the active `cartesius` dashboard (fractal + any visible histogram/3D tiles) to `<directory>/cartesius_<w>x<h>.png` or `.svg` |
@@ -139,6 +148,8 @@ cargo run --release -- [OPTIONS]
 | `-c`, `--world-file <FILE>` | `world_coord.txt` | World coordinate file name |
 | `-D`, `--data-file <FILE>` | `world_data` | Binary iteration data file loaded on `Shift+R` / **Load** |
 | `-z`, `--zoom-factor <F32>` | `1.5` | Zoom multiplier per zoom step |
+| `--max-iter <USIZE>` | `1000` *(or `scene.toml`)* | Override maximum escape-time iteration count |
+| `--auto-max-iter` | `false` *(or `scene.toml`)* | Automatically scale `max_iter` with zoom depth |
 | `--is-julia` | `false` | Launch directly in Julia set mode |
 | `--julia-cr <STR>` | `0.285` | Real part of Julia constant `c` |
 | `--julia-ci <STR>` | `0.01` | Imaginary part of Julia constant `c` |
@@ -164,14 +175,16 @@ cargo run --release --bin image -- \
 | :--- | :--- | :--- |
 | `-w`, `--width <PX>` | `1000` | Output image width in pixels |
 | `-H`, `--height <PX>` | `width / ASPECT_RATIO` | Optional explicit output image height in pixels |
-| `-d`, `--directory <DIR>` | `./` | Directory containing the world file and receiving the rendered image |
-| `-c`, `--world-file <FILE>` | `world_coord.txt` | Input world coordinate file |
-| `--coloring <0..5>` | `0` | Coloring algorithm (`0=smooth`, `1=simple_1`, `2=simple_2`, `3=simple_3`, `4=procedural`, `5=range`) |
-| `--histogram` | `false` | Apply cumulative histogram equalization |
+| `-d`, `--directory <DIR>` | `./` | Directory containing `scene.toml` / `world_coord.txt` and receiving the rendered image |
+| `-c`, `--world-file <FILE>` | `world_coord.txt` | Input coordinate/scene file (`scene.toml` is auto-loaded when present in `-d` unless a custom file is given) |
+| `--coloring <0..5>` | *from `scene.toml` or `0`* | Override coloring algorithm (`0=smooth`, `1=simple_1`, `2=simple_2`, `3=simple_3`, `4=procedural`, `5=range`) |
+| `--histogram` / `--no-histogram` | *from `scene.toml` or `false`* | Enable or force-disable cumulative histogram equalization |
+| `--max-iter <USIZE>` | *from `scene.toml` or `1000`* | Override maximum escape-time iteration count |
+| `--auto-max-iter` | *from `scene.toml` or `false`* | Automatically scale `max_iter` from zoom depth |
 | `-f`, `--format <FMT>` | `jpeg` | Output format: `jpeg` or `png` |
-| `--is-julia` | `false` | Render a Julia set (`julia_{w}x{h}.<ext>`) instead of Mandelbrot (`pic_{w}x{h}.<ext>`) |
-| `--julia-cr <STR>` | `0.285` | Real part of Julia constant `c` |
-| `--julia-ci <STR>` | `0.01` | Imaginary part of Julia constant `c` |
+| `--is-julia` | *from `scene.toml` or `false`* | Render a Julia set (`julia_{w}x{h}.<ext>`) instead of Mandelbrot (`pic_{w}x{h}.<ext>`) |
+| `--julia-cr <STR>` | *from `scene.toml` or `0.285`* | Real part of Julia constant `c` |
+| `--julia-ci <STR>` | *from `scene.toml` or `0.01`* | Imaginary part of Julia constant `c` |
 
 ### Workflow: `mandelbrot_ui` → `image` (High-Resolution Rendering)
 
@@ -182,33 +195,21 @@ cargo run --release --bin image -- \
    ```bash
    cargo run --release -- -d ./my_fractal
    ```
-   Zoom, pan, and rotate until you find an interesting view, then press **`d`** (or click **Save PNG** in the sidebar).
+   Zoom, pan, rotate, choose your coloring / histogram / `max_iter`, then press **`d`** (or click **Save PNG** in the sidebar).
 
 2. **Where the saved files live:**
-   `mandelbrot_ui` writes two files into `<directory>` (e.g. `./my_fractal/`):
+   `mandelbrot_ui` writes three files into `<directory>` (e.g. `./my_fractal/`):
    - `pic_<w>x<h>.png` — a preview image at the current window resolution.
-   - `world_coord.txt` (or the custom name passed via `-c` / `--world-file`) — 5 plain-text lines storing the full-precision bounds (`x_min`, `y_min`, `x_max`, `y_max`) and the rotation angle in degrees (`angle`).
+   - `scene.toml` — complete human-readable scene state (full-precision bounds, rotation angle, `max_iter`, `auto_max_iter`, coloring index, histogram toggle, and Julia `c` parameters).
+   - `world_coord.txt` (or the custom name passed via `-c` / `--world-file`) — legacy 5-line coordinate file kept for full backwards compatibility.
 
 3. **Re-render at high resolution with `image`:**
-   Point `--bin image` to the same directory (`-d`, and `-c` if you used a custom world file name) and pick your desired resolution, format, and coloring:
+   Point `--bin image` to the same directory — it automatically reads `scene.toml` (falling back to `world_coord.txt` for older folders) so palette, histogram, `max_iter`, rotation, and Julia mode match the GUI out of the box:
    ```bash
-   # Mandelbrot high-res lossless PNG (height derived from ASPECT_RATIO unless -H is given)
-   cargo run --release --bin image -- \
-     -d ./my_fractal \
-     -w 4000 \
-     -f png \
-     --coloring 0 \
-     --histogram
+   # Re-render the saved scene at 4K lossless PNG (all scene settings inherited automatically)
+   cargo run --release --bin image -- -d ./my_fractal -w 4000 -f png
    ```
-   For a Julia view saved from a Julia window, pass the matching `c` coordinates shown in the sidebar:
-   ```bash
-   cargo run --release --bin image -- \
-     -d ./my_fractal \
-     -w 4000 \
-     -f png \
-     --is-julia --julia-cr 0.285 --julia-ci 0.01
-   ```
-   The finished high-resolution image is written to the same directory as `<directory>/pic_<w>x<h>.<ext>` (or `julia_<w>x<h>.<ext>`). You can also reopen any saved location in the GUI later via `cargo run --release -- -d ./my_fractal`.
+   Any flag passed on the command line (such as `--coloring`, `--no-histogram`, or `--max-iter 8000`) overrides the corresponding value from `scene.toml`. The finished high-resolution image is written to `<directory>/pic_<w>x<h>.<ext>` (or `julia_<w>x<h>.<ext>`). You can also reopen any saved location in the GUI later via `cargo run --release -- -d ./my_fractal`.
 
 ---
 
@@ -218,11 +219,11 @@ Choose the numerical precision at compile time via Cargo feature flags:
 
 | Feature | Precision | Speed | External C Libs | Command |
 | :--- | :--- | :--- | :--- | :--- |
-| `use_rug` *(default)* | Configurable MPFR (`rug::Float`, default 128-bit) | High (deep zoom) | GMP / MPFR | `cargo run --release` |
+| `use_rug` *(default)* | Hybrid `f64` fast-path + dynamic MPFR (`128` → `2048`-bit) | Very fast shallow / High deep zoom | GMP / MPFR | `cargo run --release` |
 | `use_f64` | IEEE 754 `f64` | Very fast | None | `cargo run --release --no-default-features --features use_f64` |
 | `use_f32` | IEEE 754 `f32` | Fastest | None | `cargo run --release --no-default-features --features use_f32` |
 
-> **Tip:** When using the `use_rug` backend, you can adjust the bit precision (e.g. `256` or `512` bits for extreme deep zooms) by changing `pub const PRECISION: u32` in `src/constants.rs` (default: `128`).
+> **Tip:** In `use_rug` mode, the engine automatically runs in native `f64` while pixel spacing is above `1e-13` and upgrades MPFR bit precision automatically beyond the baseline `PRECISION` (`128` bits in `src/constants.rs`) up to `2048` bits as you zoom deeper.
 
 ---
 

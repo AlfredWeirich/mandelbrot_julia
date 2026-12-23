@@ -3,6 +3,8 @@ use crate::geometry::{MandelbrotPoint, WndRect, WrldPnt, WrldRect};
 pub struct AppState {
     pub world: WrldRect,
     pub angle: f64,
+    pub max_iter: usize,
+    pub auto_max_iter: bool,
     pub redraw: bool,
     pub dont_resize: bool,
     pub use_histogram: bool,

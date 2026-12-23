@@ -2,6 +2,29 @@
 
 All notable changes to `mandelbrot_julia` will be documented in this file.
 
+## [0.2.3] - 2026-12-23
+
+### Added
+- **Hybrid precision engine (`f64` fast-path + dynamic MPFR precision):**
+  - Default `use_rug` builds automatically dispatch to a zero-allocation native `f64` scanline kernel (`fill_world_rows_f64`) whenever pixel spacing is above `1e-13 * max_coord` (~19–23× faster shallow exploration), seamlessly switching to arbitrary-precision MPFR on deep zooms.
+  - Automatic MPFR bit-precision scaling (`ensure_world_precision`, `128` → up to `2048` bits) as you zoom past 128-bit limits, plus precision auto-sizing when loading coordinate/scene files.
+  - Active compute engine (`f64 (fast)`, `rug 128-bit`, `f32`) displayed live in sidebar telemetry and status bar.
+- **Dynamic `max_iter` control & zoom-depth auto-scaling:**
+  - Runtime `max_iter` (`100`–`100,000`) propagated through `fractal`, `engine`, `coloring`, `renderer`, `charts`, `mandelbrot_ui`, and `--bin image`.
+  - Sidebar **Iterations** controls (`÷2`, `-500`, `+500`, `×2`, `1k`, and `Auto Max Iter` checkbox), `[` / `]` keyboard shortcuts, and `--max-iter` / `--auto-max-iter` CLI flags.
+- **Cooperative job cancellation & coarse-to-fine progressive preview:**
+  - In-flight Rayon compute jobs abort cooperatively via `AtomicBool` within ~1 scanline when a newer zoom/pan/resize request arrives or a window closes.
+  - Heavy renders (`rug` precision, `max_iter > 2000`, or >1.5M pixels) render a fast `1/4`-resolution preview pass first (upscaled to exact viewport dimensions so mouse coordinates stay accurate) before refining to full resolution.
+- **Viewport Undo/Redo history & full `scene.toml` persistence:**
+  - Per-window 64-step Undo/Redo history (`Backspace` / `Ctrl+z` / `Ctrl+y`, plus `← Back` / `Fwd →` sidebar buttons).
+  - Zero-dependency TOML scene files (`FractalScene` in `scene.toml`) written alongside backwards-compatible `world_coord.txt` on save, preserving bounds, angle, `max_iter`, `auto_max_iter`, coloring, histogram equalization, and Julia `c` across both `mandelbrot_ui` and `--bin image` (with CLI flags overriding scene defaults, plus `--no-histogram`).
+- **Live Julia animation controls & test runner:**
+  - Added live orbit radius (`r`, `÷2` / `×2` / `0.05`) and angular speed (`Δθ`, `÷2` / `×2` / `0.025`) controls to the Julia sidebar.
+  - Added `./test_all.sh` (`--bench` optional) to run `cargo clippy --all-targets -- -D warnings` and `cargo test` across all three numeric backends.
+
+### Changed
+- Reduced `JULIA_ANIM_INTERVAL` from `150 ms` (~6.6 FPS) to `33 ms` (~30 FPS) and paired with `cartesius 0.3.10`'s synchronous `wgpu` 2D image shader for flicker-free Julia animations.
+
 ## [0.2.2] - 2026-12-23
 
 ### Added

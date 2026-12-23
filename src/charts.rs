@@ -17,19 +17,30 @@ pub const DEFAULT_SURFACE_GRID_X: usize = 96;
 pub const DEFAULT_SURFACE_GRID_Y: usize = 64;
 
 /// Builds an interactive 2D [`SingleChart`] showing the distribution of escape-time iteration
-/// counts across the current fractal viewport.
-///
-/// Interior points (`iterations >= MAX_DIVERGENCE_ITER`) are excluded whenever exterior points
-/// exist so the escape-time spectrum remains clearly readable. When `log_y` is enabled, empty
-/// zero-count bins are filtered out to keep the logarithmic Y domain strictly positive.
+/// counts across the current fractal viewport using [`MAX_DIVERGENCE_ITER`].
 #[must_use]
 pub fn build_iteration_histogram_chart(points: &[MandelbrotPoint], log_y: bool) -> SingleChart {
-    let max_iter = MAX_DIVERGENCE_ITER as f64;
+    build_iteration_histogram_chart_with_max_iter(points, log_y, MAX_DIVERGENCE_ITER)
+}
+
+/// Builds an interactive 2D [`SingleChart`] showing the distribution of escape-time iteration
+/// counts across the current fractal viewport with an explicit `max_iter` interior cutoff.
+///
+/// Interior points (`iterations >= max_iter`) are excluded whenever exterior points exist so
+/// the escape-time spectrum remains clearly readable. When `log_y` is enabled, empty
+/// zero-count bins are filtered out to keep the logarithmic Y domain strictly positive.
+#[must_use]
+pub fn build_iteration_histogram_chart_with_max_iter(
+    points: &[MandelbrotPoint],
+    log_y: bool,
+    max_iter: usize,
+) -> SingleChart {
+    let max_iter_f64 = max_iter.max(1) as f64;
     let mut samples: Vec<f32> = points
         .iter()
         .filter_map(|p| {
             let v = p.iterations;
-            (v.is_finite() && v >= 0.0 && v < max_iter).then_some(v as f32)
+            (v.is_finite() && v >= 0.0 && v < max_iter_f64).then_some(v as f32)
         })
         .collect();
 

@@ -5,6 +5,71 @@ pub use rug::{Assign, Float};
 #[cfg(not(any(feature = "use_f32", feature = "use_f64")))]
 pub use rug::ops::CompleteRound;
 
+/// Maximum bit precision used by automatic dynamic MPFR precision scaling.
+pub const MAX_DYNAMIC_PRECISION: u32 = 2048;
+
+/// `true` when compiled with the default arbitrary-precision `rug` (MPFR) backend.
+#[cfg(not(any(feature = "use_f32", feature = "use_f64")))]
+pub const IS_RUG_BACKEND: bool = true;
+/// `false` when compiled with a native IEEE-754 backend (`use_f64` or `use_f32`).
+#[cfg(any(feature = "use_f32", feature = "use_f64"))]
+pub const IS_RUG_BACKEND: bool = false;
+
+/// `true` when compiled specifically with the 32-bit `use_f32` backend.
+#[cfg(feature = "use_f32")]
+pub const IS_F32_BACKEND: bool = true;
+/// `false` when compiled with `use_rug` or `use_f64`.
+#[cfg(not(feature = "use_f32"))]
+pub const IS_F32_BACKEND: bool = false;
+
+/// Returns the MPFR-style binary exponent `e` (such that `0.5 * 2^e <= |val| < 2^e`)
+/// if `val` is finite and non-zero.
+#[cfg(not(any(feature = "use_f32", feature = "use_f64")))]
+#[inline]
+#[must_use]
+pub fn float_exp(val: &Float) -> Option<i32> {
+    val.get_exp()
+}
+
+/// Returns the MPFR-style binary exponent `e` for native `f32`/`f64` builds.
+#[cfg(any(feature = "use_f32", feature = "use_f64"))]
+#[inline]
+#[must_use]
+pub fn float_exp(val: &Float) -> Option<i32> {
+    let abs = val.to_f64().abs();
+    if abs == 0.0 || !abs.is_finite() {
+        None
+    } else {
+        Some(abs.log2().floor() as i32 + 1)
+    }
+}
+
+/// Resizes `val`'s MPFR significand precision to `prec` bits (no-op on native `f32`/`f64`).
+#[cfg(not(any(feature = "use_f32", feature = "use_f64")))]
+#[inline]
+pub fn set_float_prec(val: &mut Float, prec: u32) {
+    if val.prec() != prec {
+        *val = Float::with_val(prec, &*val);
+    }
+}
+
+/// No-op precision setter for native `f32`/`f64` builds.
+#[cfg(any(feature = "use_f32", feature = "use_f64"))]
+#[inline]
+pub fn set_float_prec(_val: &mut Float, _prec: u32) {}
+
+/// Estimates the MPFR bit precision required to faithfully parse a decimal coordinate string,
+/// rounded up to a 64-bit boundary and clamped to `[min_prec, MAX_DYNAMIC_PRECISION]`.
+#[must_use]
+pub fn precision_for_decimal_str(s: &str, min_prec: u32) -> u32 {
+    let mantissa = s.trim().split(['e', 'E']).next().unwrap_or("");
+    let digits = mantissa.bytes().filter(u8::is_ascii_digit).count() as u32;
+    // log2(10) ≈ 3.32193 -> 333 / 100 + 32 safety bits
+    let needed = (digits.saturating_mul(333) / 100).saturating_add(32);
+    let rounded = needed.max(min_prec).div_ceil(64).saturating_mul(64);
+    rounded.clamp(min_prec, MAX_DYNAMIC_PRECISION)
+}
+
 /// Computes `dst = src * src` using MPFR's specialized `mpfr_sqr` when `use_rug` is active.
 #[cfg(not(any(feature = "use_f32", feature = "use_f64")))]
 #[inline]
