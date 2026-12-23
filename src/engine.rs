@@ -6,12 +6,13 @@
 
 use rayon::prelude::*;
 
-use crate::fractal::world_slice;
+use crate::fractal::fill_world_rows;
 use crate::geometry::{MandelbrotPoint, WndRect, WrldRect};
 use crate::renderer::{color_drawbuffer, color_rgba_buffer};
 
-/// Default number of scanlines processed per Rayon work chunk.
-const DEFAULT_CHUNK_ROWS: usize = 32;
+/// Scanlines processed per Rayon work chunk (fine granularity improves work-stealing across
+/// uneven interior/exterior regions).
+const DEFAULT_CHUNK_ROWS: usize = 4;
 
 /// Self-contained specification for computing a single fractal frame.
 #[derive(Clone, Debug)]
@@ -87,7 +88,8 @@ impl std::fmt::Debug for RgbaRenderOutput {
     }
 }
 
-/// Computes all per-pixel escape-time iteration values in parallel across Rayon worker threads.
+/// Computes all per-pixel escape-time iteration values in parallel across Rayon worker threads
+/// directly into a single row-major allocation (zero intermediate per-chunk vectors).
 #[must_use]
 pub fn compute_fractal_points(
     window: WndRect,
@@ -96,23 +98,41 @@ pub fn compute_fractal_points(
     is_julia: bool,
     julia_c: &(String, String),
 ) -> Vec<MandelbrotPoint> {
-    let row_starts: Vec<usize> = (0..window.pnt2.y).step_by(DEFAULT_CHUNK_ROWS).collect();
+    let width = window.pnt2.x;
+    let height = window.pnt2.y;
+    if width == 0 || height == 0 {
+        return Vec::new();
+    }
 
-    row_starts
-        .into_par_iter()
-        .flat_map_iter(|y_start| {
-            let y_end = (y_start + DEFAULT_CHUNK_ROWS).min(window.pnt2.y);
-            world_slice(
+    let mut points = vec![
+        MandelbrotPoint {
+            window_coord: (0, 0),
+            iterations: 0.0,
+        };
+        width * height
+    ];
+
+    let chunk_pixels = width * DEFAULT_CHUNK_ROWS;
+    points
+        .par_chunks_mut(chunk_pixels)
+        .enumerate()
+        .for_each(|(chunk_idx, chunk)| {
+            let y_start = chunk_idx * DEFAULT_CHUNK_ROWS;
+            let rows_in_chunk = chunk.len() / width;
+            let y_end = (y_start + rows_in_chunk).min(height);
+            fill_world_rows(
                 y_start,
                 y_end,
                 window,
-                world.clone(),
+                world,
                 angle,
                 is_julia,
-                julia_c.clone(),
-            )
-        })
-        .collect()
+                julia_c,
+                chunk,
+            );
+        });
+
+    points
 }
 
 /// Computes escape-time points and colors them into an RGB8 buffer (`width * height * 3`).
@@ -232,5 +252,70 @@ mod tests {
         assert_send::<RenderRequest>();
         assert_send::<RenderOutput>();
         assert_send::<RgbaRenderOutput>();
+    }
+
+    #[test]
+    #[ignore = "manual release benchmark: cargo test --release --lib bench_render_performance -- --ignored --nocapture"]
+    fn bench_render_performance() {
+        use std::time::Instant;
+
+        let window = WndRect::with_val(0, 800, 0, 512);
+        let default_world = WrldRect::with_val(
+            Float::with_val(PRECISION, X_MIN_WORLD),
+            Float::with_val(PRECISION, X_MAX_WORLD),
+            Float::with_val(PRECISION, Y_MIN_WORLD),
+            Float::with_val(PRECISION, Y_MAX_WORLD),
+        );
+        let antennen_world = WrldRect::with_val(
+            Float::with_val(
+                PRECISION,
+                Float::parse("-1.6746536157508660509111228935574129064074082342769106955038915")
+                    .expect("x1"),
+            ),
+            Float::with_val(
+                PRECISION,
+                Float::parse("-1.6746536157508660509111228935582017874754373688807240220839877")
+                    .expect("x2"),
+            ),
+            Float::with_val(
+                PRECISION,
+                Float::parse("-1.0533886865154263179077680737616831334861195505046355910861999e-2")
+                    .expect("y1"),
+            ),
+            Float::with_val(
+                PRECISION,
+                Float::parse("-1.0533886865154263179077680738304357308857829033256836459193288e-2")
+                    .expect("y2"),
+            ),
+        );
+
+        for (label, world, angle, is_julia, julia_c) in [
+            ("default_mandelbrot_800x512", default_world.clone(), 0.0, false, (String::new(), String::new())),
+            ("antennen_deep_rot41_800x512", antennen_world, 41.0, false, (String::new(), String::new())),
+            ("julia_800x512", default_world, 0.0, true, ("0.285".to_owned(), "0.01".to_owned())),
+        ] {
+            let mut best_ms = f64::INFINITY;
+            let mut checksum = 0.0_f64;
+            for _ in 0..3 {
+                let req = RenderRequest {
+                    generation: 1,
+                    window,
+                    world: world.clone(),
+                    angle,
+                    is_julia,
+                    julia_c: julia_c.clone(),
+                    coloring: 0,
+                    use_histogram: false,
+                };
+                let t0 = Instant::now();
+                let out = compute_fractal_rgba(req);
+                let ms = t0.elapsed().as_secs_f64() * 1000.0;
+                if ms < best_ms {
+                    best_ms = ms;
+                }
+                checksum = out.points.iter().map(|p| p.iterations).sum();
+            }
+            println!("{label}: best={best_ms:.2} ms (iter_sum={checksum:.3})");
+        }
     }
 }

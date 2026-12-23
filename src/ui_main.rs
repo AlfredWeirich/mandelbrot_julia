@@ -1819,6 +1819,11 @@ mod tests {
 
     #[test]
     fn loads_world_coords_with_dir_flag_and_with_reload_flag() {
+        #[cfg(feature = "use_f32")]
+        let tol = 1e-5;
+        #[cfg(not(feature = "use_f32"))]
+        let tol = 1e-10;
+
         for argv in [
             vec!["mandelbrot_ui", "-d", "antennen"],
             vec!["mandelbrot_ui", "-r", "-d", "antennen"],
@@ -1831,7 +1836,7 @@ mod tests {
                 state.world.pnt1.x, state.world.pnt2.x, state.angle
             );
             assert!(
-                (state.world.pnt1.x.to_f64() - (-1.6746536157508)).abs() < 1e-10,
+                (state.world.pnt1.x.to_f64() - (-1.6746536157508)).abs() < tol,
                 "expected loaded world coords for {argv:?}, got x1={}",
                 state.world.pnt1.x
             );
