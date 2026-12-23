@@ -21,7 +21,7 @@ include = [
 
 [dependencies]
 bytes = "1"
-cartesius = { version = "0.3.9", path = "../261212_cartesius" }
+cartesius = { version = "0.3", path = "../261212_cartesius" }
 clap = { version = "4.6", features = ["derive"] }
 iced = { version = "0.14", features = ["canvas", "image-without-codecs", "tokio"] }
 image = { version = "0.25", default-features = false, features = ["png","jpeg"] }
