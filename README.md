@@ -1,6 +1,8 @@
 # mandelbrot_julia
 
-An interactive, high-precision **Mandelbrot & Julia set explorer** and headless high-resolution fractal renderer written in Rust, built on top of [`iced`](https://github.com/iced-rs/iced) (`0.14`), [`cartesius`](https://crates.io/crates/cartesius) (`0.3.8`), [`rayon`](https://crates.io/crates/rayon), and [`rug`](https://crates.io/crates/rug) (arbitrary-precision MPFR floats).
+![Mandelbrot Explorer — Antennen](https://raw.githubusercontent.com/AlfredWeirich/mandelbrot_julia/master/Antennen.png)
+
+An interactive, high-precision **Mandelbrot & Julia set explorer** and headless high-resolution fractal renderer written in Rust, built on top of [`iced`](https://github.com/iced-rs/iced) (`0.14`), [`cartesius`](https://crates.io/crates/cartesius) (`0.3.9`), [`rayon`](https://crates.io/crates/rayon), and [`rug`](https://crates.io/crates/rug) (arbitrary-precision MPFR floats).
 
 ---
 

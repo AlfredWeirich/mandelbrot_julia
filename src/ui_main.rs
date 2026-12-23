@@ -356,6 +356,53 @@ impl WindowState {
             .with_theme(ChartTheme::dark());
     }
 
+    /// Synchronizes any active histogram and 3D textured surface tiles with the current fractal
+    /// points and image buffer. Updates existing tiles in-place so interactive 3D camera zoom,
+    /// pan, and rotation deltas are preserved without resetting.
+    fn sync_analytics_tiles(&mut self) {
+        if !self.show_histogram_plot && !self.show_3d_surface {
+            return;
+        }
+        let expected_len = 1 + usize::from(self.show_histogram_plot) + usize::from(self.show_3d_surface);
+        if self.grid.len() != expected_len {
+            self.rebuild_grid_tiles();
+            return;
+        }
+
+        let Some(base_img) = self.grid.image(0).cloned() else {
+            return;
+        };
+
+        let mut next_idx = 1usize;
+        if self.show_histogram_plot {
+            let new_hist =
+                build_iteration_histogram_chart(&self.state.mandelbrot_points, self.histogram_log_y);
+            if self.grid.update_chart(next_idx, |chart| *chart = new_hist).is_err() {
+                self.rebuild_grid_tiles();
+                return;
+            }
+            next_idx += 1;
+        }
+
+        if self.show_3d_surface {
+            let base_orientation = self
+                .grid
+                .chart3d(next_idx)
+                .map(|c| (c.pitch, c.yaw));
+            let new_3d = build_fractal_surface_3d_chart(
+                &self.state.mandelbrot_points,
+                self.state.resized_window,
+                base_img,
+                DEFAULT_SURFACE_GRID_X,
+                DEFAULT_SURFACE_GRID_Y,
+                base_orientation,
+            );
+            if self.grid.update_chart3d(next_idx, |chart| *chart = new_3d).is_err() {
+                self.rebuild_grid_tiles();
+            }
+        }
+    }
+
     /// Builds a `Send`-safe [`GridItem`] snapshot of the current dashboard for off-thread
     /// `cartesius` exports (`PNG`, `SVG`, `AnimatedGif`, `HTML`).
     fn export_items_snapshot(&self, force_3d: bool) -> (Vec<GridItem>, usize, u32, String) {
@@ -489,9 +536,7 @@ impl WindowState {
             tracing::warn!(?err, "failed to upload recolored RGBA8 frame");
             self.status = format!("Recolor error: {err}");
         } else {
-            if self.show_3d_surface {
-                self.rebuild_grid_tiles();
-            }
+            self.sync_analytics_tiles();
             self.status = format!(
                 "Coloring: {color_name} (histogram: {})",
                 self.state.use_histogram
@@ -749,7 +794,7 @@ impl FractalDaemon {
                 if let Some(win) = self.windows.get_mut(&id) {
                     win.histogram_log_y = enabled;
                     if win.show_histogram_plot {
-                        win.rebuild_grid_tiles();
+                        win.sync_analytics_tiles();
                     }
                 }
                 Task::none()
@@ -1003,9 +1048,7 @@ impl FractalDaemon {
                 tracing::warn!(?err, "failed to replace RGBA8 image tile");
                 win.status = format!("Display error: {err}");
             } else {
-                if win.show_histogram_plot || win.show_3d_surface {
-                    win.rebuild_grid_tiles();
-                }
+                win.sync_analytics_tiles();
                 win.status = format!("Ready ({w}x{}, {})", h, output.color_name);
             }
 

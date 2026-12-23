@@ -1,6 +1,6 @@
 [package]
 name = "mandelbrot_julia"
-version = "0.2.0"
+version = "0.2.1"
 edition = "2024"
 rust-version = "1.88"
 default-run = "mandelbrot_ui"
@@ -21,7 +21,7 @@ include = [
 
 [dependencies]
 bytes = "1"
-cartesius = "0.3.8"
+cartesius = { version = "0.3.9", path = "../261212_cartesius" }
 clap = { version = "4.6", features = ["derive"] }
 iced = { version = "0.14", features = ["canvas", "image-without-codecs", "tokio"] }
 image = { version = "0.25", default-features = false, features = ["png","jpeg"] }
